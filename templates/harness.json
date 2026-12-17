@@ -1,0 +1,9 @@
+{
+  "deny_commands": [],
+  "protected_paths": [],
+  "keep_encoding": false,
+  "allow_paths": [],
+  "verify": "",
+  "verify_timeout": 600,
+  "rules": []
+}

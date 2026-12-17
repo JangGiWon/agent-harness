@@ -1,0 +1,6 @@
+{
+  "name": "agent-harness",
+  "version": "0.1.0",
+  "description": "Review skill (asks Claude for a fresh-context review). Guards for Codex come in a later version.",
+  "skills": "./skills/"
+}

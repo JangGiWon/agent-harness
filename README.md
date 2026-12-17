@@ -1,0 +1,103 @@
+# agent-harness
+
+코딩 에이전트(Claude Code, Codex)에 공통으로 붙이는 기본 하네스. 문서에 적은 규칙은 에이전트가 잊을 수 있으니, 꼭 지켜야 하는 것은 hook으로 막는다.
+
+## 들어 있는 것
+
+| 구성 | 하는 일 | Claude | Codex |
+|---|---|---|---|
+| `guard/core.py` | 판단 로직. 에이전트를 모른다 | | |
+| 위험 명령 차단 | `rm -rf /`, `git push --force`, `git reset --hard`, `git clean -f`, `DROP TABLE` 등. 막을 때 대안을 알려 준다 | hook | 다음 버전 |
+| 비밀 파일 보호 | `.env`, `*.pem`, `*.key`, `id_rsa` 등 읽기·쓰기·명령 인자 | hook | 다음 버전 |
+| 기억 위치 강제 | `~/.claude/projects/*/memory/` 쓰기 차단 → Obsidian 볼트나 프로젝트 문서로 | hook | 해당 없음 |
+| 프로젝트 규칙 | `.harness.json`의 금지 명령, 보호 경로, 인코딩 유지 | hook | 다음 버전 |
+| 사용자 규칙 | `.harness.json`의 `rules`: 정규식이 맞으면 막거나(`block`) 사람에게 묻는다(`ask`). 코드 수정 없이 한 줄로 추가 | hook | 다음 버전 |
+| 설정 검사 | `.harness.json`이 잘못되면 매번 사용자에게 알리고, 맞는 부분과 기본 차단은 계속 적용 | hook | |
+| 완료 검사 | 끝내려 할 때 새로 넣은 테스트 건너뛰기(`skip`, `DISABLED_`, `GTEST_SKIP` 등)·stub(`NotImplementedError`, `todo!()`)·지운 테스트 파일을 찾아 한 번 되돌려 보낸다 | Stop hook | 다음 버전 |
+| 검증 루프 | 끝내려 할 때 `.harness.json`의 `verify` 명령을 돌려 실패하면 계속 작업하게 한다(최대 3번) | Stop hook | 다음 버전 |
+| 검증 상태 표시 | 사용자에게 `verified`(검증 명령 통과)와 `unverified`(검증 명령 없음, 또는 3번 실패)를 구분해 보여 준다 | Stop hook | 다음 버전 |
+| `cross-review` 스킬 | 구현한 대화와 맥락을 공유하지 않는 리뷰어에게 리뷰받기. Claude는 내장 `code-review`(없으면 새 하위 에이전트), 다른 에이전트는 `claude -p`. 코드는 Anthropic 외에 보내지 않는다 | 스킬 | 스킬 |
+| `templates/` | 새 프로젝트용 짧은 AGENTS.md, `.harness.json` | | |
+
+## 설치
+
+Claude Code:
+```
+/plugin marketplace add JangGiWon/agent-harness
+/plugin install agent-harness@agent-harness
+```
+
+Codex:
+```bash
+codex plugin marketplace add JangGiWon/agent-harness
+codex plugin add agent-harness@agent-harness
+```
+
+필요한 것: `python3` (3.6 이상, 3.6·3.11·3.12에서 시험), `git`.
+
+## 기본 설정 (`defaults.json`)
+
+이 저장소의 `defaults.json`은 모든 프로젝트에 적용된다. 형식은 `.harness.json`과 같다. 저장소를 고치고 push하면 모든 PC에 똑같이 퍼진다.
+
+지금은 에이전트의 `git commit`, `git push`를 막는다. 커밋은 사람이 해서 AI가 contributor로 남지 않게 한다.
+
+## 프로젝트 설정
+
+프로젝트 루트에 `.harness.json`을 둔다. `defaults.json`에 더해진다: 목록(`deny_commands`, `rules` 등)은 합쳐지고, 나머지 값은 프로젝트 쪽이 이긴다. 프로젝트가 기본 규칙을 뺄 수는 없다. 둘 다 없으면 위험 명령·비밀 파일·기억 위치만 동작한다.
+
+```json
+{
+  "deny_commands": ["git commit", "git push"],
+  "protected_paths": ["vendor/", "third_party/"],
+  "keep_encoding": true,
+  "allow_paths": ["tests/certs/*.pem"],
+  "verify": "make && make test",
+  "verify_timeout": 600,
+  "rules": [
+    {"name": "generated-header", "tools": "Edit|Write", "pattern": "include/generated\\.h$",
+     "message": "생성 파일이다. gen/ 의 생성기를 고치고 다시 생성한다."},
+    {"name": "ask-publish", "tools": "Bash", "pattern": "\\b(npm publish|twine upload|docker push)\\b", "effect": "ask",
+     "message": "패키지나 이미지를 외부에 올린다. 사용자 확인이 필요하다."}
+  ]
+}
+```
+
+- `deny_commands`: 명령 앞부분이 같으면 막는다(`git commit`은 `git commit -m ...`도 막는다).
+- `protected_paths`: 루트 기준 경로나 glob. 에이전트의 파일 편집을 막는다.
+- `keep_encoding`: 편집 후 원래 UTF-8이 아니던 파일(EUC-KR 등)이 UTF-8로 바뀌었거나 U+FFFD가 생기면 알린다.
+- `allow_paths`: 비밀 파일 패턴에 걸리지만 시험 데이터인 경로.
+- `verify`: 프로젝트 루트에서 실행할 검증 명령. 이번 응답에서 에이전트가 파일을 바꿨고, 마지막 검사 뒤로 바뀐 게 있을 때만 돈다.
+- `verify_timeout`: 초. 기본 600.
+- `rules`: 위에서부터 처음 맞는 규칙 하나가 적용된다. 기본 차단(위험 명령, 비밀 파일 등)이 먼저다.
+  - `tools`: 에이전트의 도구 이름에 맞출 정규식(전체 일치). 생략하면 모든 도구. Claude는 `Bash`, `Read`, `Edit`, `Write`, `mcp__서버__도구` 등.
+  - `pattern`: 셸 명령은 명령 문자열에, 파일 도구는 파일 경로에, 그 밖의 도구는 입력 JSON에 맞춘다(search).
+  - `effect`: `block`(기본) 또는 `ask`. `message`는 에이전트에게 그대로 보인다. 대안을 적는다.
+
+설정 확인: `python3 <플러그인 경로>/guard/core.py <프로젝트 폴더>` (문제가 있으면 exit 1)
+
+에이전트는 `.harness.json`을 고칠 수 없다. 사람이 고친다.
+
+## 한계
+
+하네스는 실수를 막는 장치이지 보안 경계가 아니다. 작정하고 우회하는 것까지 막지는 않는다.
+
+- 셸 명령은 직접 만든 작은 파서로 읽는다. 줄바꿈·`;`·`&&`·`|`·`$( )`·백틱으로 나누고, `sudo`·`env`·`xargs`·`timeout` 같은 감싸는 명령, `git -C`·`-c`, `bash -c "..."`·`eval`의 안쪽까지 본다. heredoc 본문은 데이터로 보고 검사하지 않는다.
+- 못 잡는 것: `$VAR`나 스크립트 안에서 만든 경로, `python -c`·`node -e`·스크립트 파일이 쓰는 파일, `find -exec`·`awk` 안의 명령.
+- 셸이 쓰는 파일로 보는 것: `>`·`>>` 리디렉션, `tee`, `sed -i`·`perl -i`, `cp`·`mv`·`install`·`ln`·`rsync`의 대상, `rm`·`touch`·`truncate`, `dd of=`, `git rm`·`git mv`. 이 경로에도 보호 경로, 기억 위치, `.harness.json`, 비밀 파일, 파일 도구용 사용자 규칙이 똑같이 적용된다. `cd`는 따라간다.
+- 에이전트 자신의 설정(`~/.claude/settings*.json`, `~/.claude/plugins/`, `~/.codex/config.toml`·`hooks.json`)을 바꾸면 막지 않고 사람에게 묻는다.
+- 완료 검사·인코딩 검사·검증은 이번 응답에서 에이전트가 바꾼 파일만 본다. 기준은 메시지를 보낸 시점의 HEAD와 그때 이미 바뀌어 있던 파일이다. 응답 중에 에이전트가 커밋한 것도 포함한다. 질문에 답만 한 응답이나 사용자가 직접 고친 파일로는 돌지 않는다.
+- 사용자가 이미 고쳐 둔 파일을 에이전트가 더 고치면, 그 파일에서 사용자가 넣은 줄도 같이 검사된다. 응답 중에 사용자가 파일을 고치면 에이전트 변경으로 본다.
+- 빌드(`verify`)는 작업 트리 전체로 돈다. 에이전트가 바꾼 것만 빌드할 수는 없다.
+- 완료 검사(stub·skip)는 같은 변경에 한 번만 되돌려 보낸다. 의도한 skip이면 에이전트가 이유를 말하고 끝낼 수 있다. 인코딩 손상과 검증 실패는 최대 3번까지 되돌려 보낸 뒤 `unverified`로 알린다.
+- `verify_timeout`은 hook 한도(900초)보다 60초 짧게 잘린다.
+- 에이전트가 현재 폴더의 저장소 밖에서 고친 파일은 완료 검사에 안 들어간다.
+- hook 자체가 오류로 죽으면 막지 않고 통과시키되, 사용자에게 `internal error`를 보인다.
+- Codex 쪽 차단 hook은 아직 연결하지 않았다.
+
+## 시험
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+규칙을 추가하면 막혀야 하는 예와 통과해야 하는 예를 `tests/test_guard.py`에 같이 넣는다.

@@ -1,0 +1,276 @@
+"""Claude Code hook adapter: reads the hook JSON on stdin, asks core.py, blocks with exit 2.
+
+usage: claude_hook.py pre    (PreToolUse, every tool: built-in guards, then .harness.json rules)
+       claude_hook.py post   (PostToolUse: Edit, Write, MultiEdit; encoding check)
+       claude_hook.py prompt (UserPromptSubmit: remember the work tree at the start of the turn)
+       claude_hook.py stop   (Stop: completion check and verify, only if the agent changed the tree this turn)
+"""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import core  # noqa: E402
+
+
+def file_path(tool_input):
+    return tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+
+
+def pre(event, root, config):
+    """Returns (effect, message): effect is 'block' or 'ask'; (None, None) allows.
+    Order: built-in blocks, then asks for the agent's own config, then .harness.json rules."""
+    tool, ti = event.get("tool_name", ""), event.get("tool_input", {})
+    cwd = event.get("cwd") or os.getcwd()
+    if tool == "Bash":
+        command = ti.get("command", "")
+        writes = core.bash_writes(command, cwd)
+        why = core.check_command(command, config)
+        for p in writes:
+            why = why or core.check_write(p, root, config)
+        if why:
+            return "block", why
+        for p in writes:
+            why = core.check_agent_config(p)
+            if why:
+                return "ask", why
+        hit = core.check_rules(tool, command, config)
+        for p in writes:
+            hit = hit or core.check_rules_file(p, config)
+        return hit or (None, None)
+    path = file_path(ti) or (ti.get("path") if tool == "Grep" else "")
+    if path:
+        if tool in ("Read", "Grep"):
+            why = core.check_secret(path, config)
+        elif tool in core.FILE_TOOLS:
+            why = core.check_write(path, root, config)
+        else:
+            why = None
+        if why:
+            return "block", why
+        if tool in core.FILE_TOOLS:
+            why = core.check_agent_config(path)
+            if why:
+                return "ask", why
+    subject = file_path(ti) or json.dumps(ti, ensure_ascii=False)[:20000]
+    return core.check_rules(tool, subject, config) or (None, None)
+
+
+def post(event, root, config):
+    path = file_path(event.get("tool_input", {}))
+    if not (config.get("keep_encoding") and root and path and os.path.isfile(path)):
+        return None
+    rel = os.path.relpath(os.path.abspath(path), root)
+    r = subprocess.run(["git", "-C", root, "show", "HEAD:" + rel], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    old = r.stdout if r.returncode == 0 else None
+    with open(path, "rb") as f:
+        return core.check_encoding(old, f.read())
+
+
+MAX_VERIFY_BLOCKS = 3  # then let the agent stop and tell the user, instead of looping forever
+HOOK_TIMEOUT = 900    # Stop hook timeout in hooks.json; verify must end before it
+MAX_SCAN = 1000000    # bytes: larger files are skipped by the completion check
+
+
+def git(root, *args, raw=False):
+    r = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if r.returncode != 0:
+        return None
+    return r.stdout if raw else r.stdout.decode("utf-8", "replace")
+
+
+def lines_of(out):
+    return [p for p in (out or "").splitlines() if p]
+
+
+def read_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def as_text(b):
+    if b is None or len(b) > MAX_SCAN or b"\0" in b[:8000]:  # skip missing, huge and binary files
+        return ""
+    return b.decode("utf-8", "replace")
+
+
+def file_hash(path):
+    h = hashlib.sha1()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return "missing"
+    return h.hexdigest()
+
+
+def toplevel(event, root):
+    out = git(root or event.get("cwd") or ".", "rev-parse", "--show-toplevel")
+    return out.strip() if out else None
+
+
+def dirty(top, base):
+    """{path: content hash} of files that differ from commit base, untracked files included."""
+    names = set(lines_of(git(top, "diff", base, "--name-only")))
+    names |= set(lines_of(git(top, "ls-files", "--others", "--exclude-standard")))
+    return {p: file_hash(os.path.join(top, p)) for p in names}
+
+
+def state_file(event):
+    return os.path.join(tempfile.gettempdir(), "agent-harness-{}.json".format(event.get("session_id", "x")))
+
+
+def load_state(event):
+    try:
+        with open(state_file(event)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(event, state):
+    with open(state_file(event), "w") as f:
+        json.dump(state, f)
+
+
+def prompt(event, root):
+    """UserPromptSubmit: remember HEAD and the files the user had already changed, as the turn's baseline."""
+    top = toplevel(event, root)
+    head = top and git(top, "rev-parse", "HEAD")
+    if not head:
+        return
+    state = load_state(event)
+    state["turn"] = {"head": head.strip(), "dirty": dirty(top, "HEAD")}
+    save_state(event, state)
+
+
+def agent_changes(top, turn):
+    """(base commit, files the agent changed this turn). Without a baseline: HEAD and every uncommitted file."""
+    head = git(top, "rev-parse", "HEAD")
+    if not head:
+        return None, set()
+    base = turn.get("head")
+    if not base or git(top, "cat-file", "-e", base + "^{commit}") is None:
+        return head.strip(), set(dirty(top, "HEAD"))
+    start, now = turn.get("dirty", {}), dirty(top, base)
+    changed = {p for p, h in now.items() if start.get(p) != h}         # new or changed since the turn began
+    changed |= {p for p in start if p not in now}                       # the agent reverted the user's change
+    return base, changed
+
+
+def stop(event, root, config):
+    """Returns (block_reason, user_message). Either may be None."""
+    top = toplevel(event, root)
+    if not top:
+        return None, None
+    state = load_state(event)
+    base, changed = agent_changes(top, state.get("turn", {}))
+    if not changed:
+        return None, None  # the agent changed nothing this turn: a question, or only the user's own edits
+    sig = hashlib.sha1(json.dumps([base] + sorted((p, file_hash(os.path.join(top, p))) for p in changed)).encode()).hexdigest()
+    check = state.get("check", {})
+    if check.get("sig") == sig and check.get("done"):
+        return None, None  # already checked this exact result
+    if check.get("sig") != sig:
+        check = {"sig": sig, "fails": 0, "warned": False}
+    state["check"] = check
+
+    def save():
+        save_state(event, state)
+
+    files = sorted(changed)
+    in_base = set(lines_of(git(top, "ls-tree", "-r", "--name-only", base, "--", *files))) if files else set()
+    added = core.parse_added(git(top, "diff", base, "--unified=0", "--no-color", "--", *sorted(in_base)) or "") if in_base else {}
+    deleted = []
+    for p in files:
+        cur = read_bytes(os.path.join(top, p))
+        if cur is None:
+            deleted.append(p)
+        elif p not in in_base:
+            added[p] = as_text(cur).splitlines()  # new file: every line is added
+    soft = core.completion_issues(added, deleted)
+    hard = []
+    if config.get("keep_encoding"):
+        for p in sorted(in_base):
+            cur = read_bytes(os.path.join(top, p))
+            why = cur is not None and core.check_encoding(git(top, "show", "{}:{}".format(base, p), raw=True), cur)
+            if why:
+                hard.append("{}: {}".format(p, why))
+
+    if soft and not check["warned"]:
+        check["warned"] = True
+        save()
+        return ("Completion check: " + "; ".join(soft[:10]) +
+                ". Finish the work instead. If it is truly intended, tell the user why in your reply."), None
+    note = (" (completion check warnings left in place: " + "; ".join(soft[:5]) + ")") if soft else ""
+
+    def fail(what, detail):
+        check["fails"] += 1
+        if check["fails"] > MAX_VERIFY_BLOCKS:
+            check["done"] = True
+            save()
+            return None, "[agent-harness] unverified: {} still failing after {} tries".format(what, MAX_VERIFY_BLOCKS) + note
+        save()
+        return "{} (try {}/{}). {}".format(what, check["fails"], MAX_VERIFY_BLOCKS, detail), None
+
+    if hard:
+        return fail("Encoding damaged", "; ".join(hard[:5]))
+    cmd = config.get("verify")
+    if not cmd:
+        check["done"] = True
+        save()
+        return None, "[agent-harness] unverified: no verify command in .harness.json" + note
+    timeout = min(config.get("verify_timeout", 600), HOOK_TIMEOUT - 60)
+    try:
+        r = subprocess.run(cmd, shell=True, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        ok, out = r.returncode == 0, r.stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        ok, out = False, "timed out after {}s".format(timeout)
+    if ok:
+        check["done"] = True
+        save()
+        return None, "[agent-harness] verified: `{}` passed".format(cmd) + note
+    return fail("Verify failed: `{}`".format(cmd),
+                "Fix the cause, not the test. Last output:\n" + "\n".join(out.splitlines()[-40:]))
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    try:
+        event = json.load(sys.stdin)
+        root, config, errors = core.find_config(event.get("cwd") or os.getcwd())
+        msg, why, effect = None, None, "block"
+        if mode == "prompt":
+            prompt(event, root)
+        elif mode == "stop":
+            why, msg = stop(event, root, config)
+        elif mode == "pre":
+            effect, why = pre(event, root, config)
+        else:
+            why = post(event, root, config)
+    except Exception as e:  # a harness bug must not stop the agent, but must be seen
+        print(json.dumps({"systemMessage": "[agent-harness] internal error in '{}' hook, guards skipped: {!r}".format(mode, e)}))
+        return
+    if errors:  # bad config: the valid parts and built-in guards still apply
+        msg = "[agent-harness] config problem, fix it: " + "; ".join(errors) + ((" | " + msg) if msg else "")
+    out = {"systemMessage": msg} if msg else {}
+    if why and effect == "ask":
+        out["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                     "permissionDecisionReason": "[agent-harness] " + why}
+        why = None
+    if out:
+        print(json.dumps(out))
+    if why:
+        sys.stderr.write("[agent-harness] " + why + "\n")
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

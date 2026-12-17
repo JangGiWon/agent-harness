@@ -1,0 +1,3 @@
+{
+  "deny_commands": ["git commit", "git push"]
+}

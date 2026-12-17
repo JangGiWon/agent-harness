@@ -1,0 +1,5 @@
+{
+  "name": "agent-harness",
+  "owner": { "name": "JangGiWon" },
+  "plugins": [{ "name": "agent-harness", "source": "./", "description": "Guards, memory routing and cross-agent review for coding agents" }]
+}

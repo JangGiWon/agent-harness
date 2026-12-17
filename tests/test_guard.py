@@ -1,0 +1,343 @@
+"""python3 -m unittest discover -s tests"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "guard"))
+import core  # noqa: E402
+
+HOOK = os.path.join(HERE, "..", "guard", "claude_hook.py")
+VEIR = {"deny_commands": ["git commit", "git push"], "protected_paths": ["ntlip7/devlib/", "tests/third_party"],
+        "keep_encoding": True, "allow_paths": ["tests/certs/*.pem"]}
+
+
+class Command(unittest.TestCase):
+    def deny(self, cmd, cfg=None):
+        self.assertIsNotNone(core.check_command(cmd, cfg or {}), cmd)
+
+    def allow(self, cmd, cfg=None):
+        self.assertIsNone(core.check_command(cmd, cfg or {}), cmd)
+
+    def test_dangerous(self):
+        for c in ["rm -rf /", "rm -fr ~", "sudo rm -r -f .", "cd x && rm -rf *", "git push --force origin main",
+                  "git push -f", "git reset --hard HEAD~1", "git clean -fd", "git checkout -- .",
+                  "echo 'drop table imei;' | isql", "dd if=/dev/zero of=/dev/sda", "mkfs.ext4 /dev/sdb"]:
+            self.deny(c)
+
+    def test_ordinary(self):
+        for c in ["rm -rf build/", "rm -f a.o", "git push --force-with-lease", "git reset --soft HEAD~1",
+                  "git status && git diff", "make -j8", "ls *.key", "grep -r dropped src/", "echo 'rm -rf /'"]:
+            self.allow(c)
+
+    def test_project_deny(self):
+        self.deny("git commit -m x", VEIR)
+        self.deny("cd src && make && LANG=C git push origin", VEIR)
+        self.allow("git commit -m x")  # core alone: the commit ban comes from defaults.json
+        self.allow("git log --oneline", VEIR)
+
+    def test_secret_args(self):
+        self.deny("cat .env")
+        self.deny("grep KEY config/.env.local")
+        self.deny("cat ~/.ssh/id_rsa")
+        self.allow("cat .env.example")
+        self.allow("cat ~/.ssh/id_rsa.pub")
+        self.allow("openssl x509 -in tests/certs/ca.pem", VEIR)
+
+
+class Holes(unittest.TestCase):
+    """Bypasses found in review: each must now be blocked."""
+    CFG = {"deny_commands": ["git commit"], "protected_paths": ["ntlip7/devlib/"]}
+
+    def blocked(self, cmd, cwd="/r"):
+        if core.check_command(cmd, self.CFG):
+            return True
+        return any(core.check_write(p, "/r", self.CFG) for p in core.bash_writes(cmd, cwd))
+
+    def test_bypasses(self):
+        for c in ["ls\ngit commit -m x", "git -C /r commit -m x", "git -c a=b commit", 'bash -c "git commit -m x"',
+                  "env FOO=1 git commit", "xargs -n 1 git commit", "nohup git commit &", "timeout 5 git commit",
+                  "sudo -u me git commit", "/usr/bin/git commit", "eval 'git commit'", "echo $(git commit)",
+                  "echo `git commit`", "make&&git commit", "git -C /r push --force", "git push origin +main",
+                  "echo x > .harness.json", "rm .harness.json", "sed -i s/a/b/ ntlip7/devlib/a.h",
+                  "cd ntlip7 && sed -i.bak s/a/b/ devlib/a.h", "cp x.h ntlip7/devlib/", "tee ntlip7/devlib/a.h < x",
+                  "cat >> ~/.claude/projects/p/memory/a.md", "echo k 2> /r/.env", "cat < .env",
+                  "cat > ntlip7/devlib/a.h <<'EOF'\nint x;\nEOF", "git rm -r ntlip7/devlib/ace"]:
+            self.assertTrue(self.blocked(c), c)
+
+    def test_no_false_alarms(self):
+        for c in ["git commit-tree x", "grep -r 'git commit' docs/", "cat ntlip7/devlib/a.h", "make 2>&1 | tail",
+                  "python3 - <<'EOF'\nos.system('git commit')\nrm -rf /\nEOF", "sed -n 1,5p ntlip7/devlib/a.h",
+                  "cp ntlip7/devlib/a.h /tmp/", "echo '# git commit'", "ls # git commit", "echo hi > out.txt"]:
+            self.assertFalse(self.blocked(c), c)
+
+    def test_writes_follow_cd(self):
+        self.assertEqual(core.bash_writes("cd src && echo x > a.c; tee -a b.c", "/r"), ["/r/src/a.c", "/r/src/b.c"])
+
+    def test_symlink_into_protected(self):
+        d = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(d, "ntlip7/devlib"))
+            os.symlink(os.path.join(d, "ntlip7/devlib"), os.path.join(d, "link"))
+            self.assertIsNotNone(core.check_write(os.path.join(d, "link/a.h"), d, self.CFG))
+        finally:
+            shutil.rmtree(d)
+
+    def test_agent_config_asks(self):
+        home = os.path.expanduser("~")
+        self.assertIsNotNone(core.check_agent_config(home + "/.claude/settings.json"))
+        self.assertIsNotNone(core.check_agent_config(home + "/.claude/plugins/cache/x/hooks/hooks.json"))
+        self.assertIsNotNone(core.check_agent_config(home + "/.codex/hooks.json"))
+        self.assertIsNone(core.check_agent_config(home + "/agent-harness/hooks/hooks.json"))
+
+
+class Write(unittest.TestCase):
+    def test_memory(self):
+        self.assertIsNotNone(core.check_write("/home/u/.claude/projects/-home-u-x/memory/a.md", None, {}))
+        self.assertIsNone(core.check_write("/home/u/notes/memory/a.md", None, {}))
+
+    def test_config_and_protected(self):
+        self.assertIsNotNone(core.check_write("/r/.harness.json", "/r", {}))
+        self.assertIsNotNone(core.check_write("/r/ntlip7/devlib/ace/x.h", "/r", VEIR))
+        self.assertIsNotNone(core.check_write("/r/tests/third_party/gtest.h", "/r", VEIR))
+        self.assertIsNone(core.check_write("/r/src/main.c", "/r", VEIR))
+        self.assertIsNone(core.check_write("/r/tests/third_party_notes.md", "/r", VEIR))
+
+    def test_encoding(self):
+        euckr = "/* 한글 주석 */\n".encode("euc-kr")
+        self.assertIsNotNone(core.check_encoding(euckr, euckr.decode("euc-kr").encode("utf-8")))
+        self.assertIsNone(core.check_encoding(euckr, euckr + b"int x;\n"))
+        self.assertIsNotNone(core.check_encoding(b"a\n", "a�\n".encode("utf-8")))
+        self.assertIsNone(core.check_encoding(None, "새 파일".encode("utf-8")))
+
+
+RULES = {"rules": [
+    {"name": "no-eir-makefile", "tools": "Edit|Write", "pattern": r"Makefile\.(eir|hss)$", "message": "other product"},
+    {"name": "ask-isql", "tools": "Bash", "pattern": r"\bisql\b", "effect": "ask", "message": "direct DB"}]}
+
+
+class Rules(unittest.TestCase):
+    def cfg(self, raw):
+        cfg, errors = core.validate_config(raw)
+        self.assertEqual(errors, [])
+        return cfg
+
+    def test_match(self):
+        cfg = self.cfg(RULES)
+        self.assertEqual(core.check_rules("Edit", "/r/src/Makefile.eir", cfg)[0], "block")
+        self.assertIsNone(core.check_rules("Read", "/r/src/Makefile.eir", cfg))  # tools filter
+        self.assertIsNone(core.check_rules("Edit", "/r/src/Makefile", cfg))
+        self.assertEqual(core.check_rules("Bash", "isql -u sys", cfg)[0], "ask")
+
+    def test_validation(self):
+        cfg, errors = core.validate_config({"verify": 3, "bogus": 1, "rules": [
+            {"name": "a", "pattern": "(", "message": "m"}, {"name": "b", "message": "m"},
+            {"name": "c", "pattern": "x", "message": "m", "effect": "warn"},
+            {"name": "ok", "pattern": "x", "message": "m"}]})
+        self.assertEqual(len(errors), 5, errors)
+        self.assertEqual([r["name"] for r in cfg["rules"]], ["ok"])
+        self.assertNotIn("verify", cfg)
+
+
+class Defaults(unittest.TestCase):
+    def test_defaults_apply_everywhere_and_merge(self):
+        with tempfile.TemporaryDirectory() as d:
+            dp = os.path.join(d, "defaults.json")
+            with open(dp, "w") as f:
+                json.dump({"deny_commands": ["git commit"], "verify": "make"}, f)
+            proj = os.path.join(d, "p")
+            os.makedirs(proj)
+            root, cfg, errs = core.find_config(os.path.join(d, "elsewhere"), dp)
+            self.assertEqual((root, cfg["deny_commands"], errs), (None, ["git commit"], []))
+            with open(os.path.join(proj, ".harness.json"), "w") as f:
+                json.dump({"deny_commands": ["git commit", "git push"], "verify": "true"}, f)
+            root, cfg, errs = core.find_config(proj, dp)
+            self.assertEqual(cfg["deny_commands"], ["git commit", "git push"])
+            self.assertEqual(cfg["verify"], "true")
+
+    def test_shipped_defaults_block_commit_without_project_config(self):
+        r = subprocess.run([sys.executable, HOOK, "pre"], input=json.dumps(
+            {"cwd": tempfile.gettempdir(), "tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}).encode(),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+
+class Completion(unittest.TestCase):
+    def test_issues(self):
+        added = {"t/a_test.go": ["\tt.Skip(\"later\")"], "x.py": ["    raise NotImplementedError"],
+                 "tests/foo_test.cpp": ["TEST(Foo, DISABLED_Bar) {"], "ok.c": ["int x = 1; // not skipped"]}
+        issues = core.completion_issues(added, ["tests/old_test.py", "src/gone.c"])
+        self.assertEqual(len(issues), 4, issues)
+        self.assertEqual(core.completion_issues({"a.c": ["skip(x);", "it.skipped = 1;"]}, []), [])
+
+    def test_parse_added(self):
+        diff = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n"
+        self.assertEqual(core.parse_added(diff), {"f": ["new"]})
+
+
+class ClaudeAdapter(unittest.TestCase):
+    def run_hook(self, mode, event):
+        return subprocess.run([sys.executable, HOOK, mode], input=json.dumps(event).encode(),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def test_pre_blocks_and_allows(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".harness.json"), "w") as f:
+                json.dump(VEIR, f)
+            r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": "git commit -m x"}})
+            self.assertEqual(r.returncode, 2)
+            self.assertIn(b"deny_commands", r.stderr)
+            r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": "git status"}})
+            self.assertEqual(r.returncode, 0)
+            r = self.run_hook("pre", {"cwd": d, "tool_name": "Read", "tool_input": {"file_path": d + "/.env"}})
+            self.assertEqual(r.returncode, 2)
+
+    def test_rules_and_bad_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfgp = os.path.join(d, ".harness.json")
+            with open(cfgp, "w") as f:
+                json.dump(RULES, f)
+            r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": "isql -s x"}})
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(json.loads(r.stdout.decode())["hookSpecificOutput"]["permissionDecision"], "ask")
+            r = self.run_hook("pre", {"cwd": d, "tool_name": "Write", "tool_input": {"file_path": d + "/Makefile.hss"}})
+            self.assertEqual(r.returncode, 2)
+            self.assertIn(b"no-eir-makefile", r.stderr)
+            with open(cfgp, "w") as f:
+                f.write("{broken")
+            r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": "ls"}})
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("not valid JSON", json.loads(r.stdout.decode())["systemMessage"])
+            r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": "git reset --hard"}})
+            self.assertEqual(r.returncode, 2)  # built-in guards still apply with a broken config
+
+    def test_internal_error_is_visible(self):
+        r = subprocess.run([sys.executable, HOOK, "pre"], input=b"not json", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("internal error", json.loads(r.stdout.decode())["systemMessage"])
+
+    def test_post_encoding(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".harness.json"), "w") as f:
+                json.dump({"keep_encoding": True}, f)
+            src = os.path.join(d, "a.c")
+            with open(src, "wb") as f:
+                f.write("/* 한글 */\n".encode("euc-kr"))
+            git = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run(git + ["init", "-q"], check=True)
+            subprocess.run(git + ["add", "."], check=True)
+            subprocess.run(git + ["commit", "-qm", "x"], check=True)
+            ev = {"cwd": d, "tool_name": "Edit", "tool_input": {"file_path": src}}
+            self.assertEqual(self.run_hook("post", ev).returncode, 0)
+            with open(src, "wb") as f:
+                f.write("/* 한글 */\n".encode("utf-8"))
+            self.assertEqual(self.run_hook("post", ev).returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class StopHook(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.git = ["git", "-C", self.d, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(self.git + ["init", "-q"], check=True)
+        self.write("a.py", "x = 1\n")
+        subprocess.run(self.git + ["add", "."], check=True)
+        subprocess.run(self.git + ["commit", "-qm", "x"], check=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+        sid = "t" + self.d.replace("/", "_")
+        state = os.path.join(tempfile.gettempdir(), "agent-harness-{}.json".format(sid))
+        if os.path.exists(state):
+            os.remove(state)
+
+    def write(self, name, text):
+        with open(os.path.join(self.d, name), "w") as f:
+            f.write(text)
+
+    def hook(self, mode):
+        r = subprocess.run([sys.executable, HOOK, mode], input=json.dumps({"cwd": self.d, "session_id": "t" + self.d.replace("/", "_")}).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return r.returncode, r.stdout.decode() + r.stderr.decode()
+
+    def stop(self):
+        return self.hook("stop")
+
+    def test_agent_commit_is_still_checked(self):
+        self.write(".harness.json", json.dumps({"verify": "true"}))
+        subprocess.run(self.git + ["add", ".harness.json"], check=True)
+        subprocess.run(self.git + ["commit", "-qm", "cfg"], check=True)
+        self.hook("prompt")
+        self.write("a.py", "def f():\n    raise NotImplementedError\n")
+        subprocess.run(self.git + ["commit", "-qam", "agent commits"], check=True)  # tree is clean again
+        code, out = self.stop()
+        self.assertEqual(code, 2, out)
+        self.assertIn("stub", out)
+
+    def test_users_own_skip_is_not_blamed_on_agent(self):
+        self.write(".harness.json", json.dumps({"verify": "true"}))
+        self.write("t_test.py", "@unittest.skip('user wip')\n")   # the user's work in progress
+        self.hook("prompt")
+        self.write("b.py", "y = 1\n")                             # the agent's change
+        code, out = self.stop()
+        self.assertEqual(code, 0, out)
+        self.assertIn("verified", out)
+
+    def test_encoding_broken_by_shell_edit(self):
+        self.write(".harness.json", json.dumps({"keep_encoding": True}))
+        with open(os.path.join(self.d, "k.c"), "wb") as f:
+            f.write("/* 한글 */\n".encode("euc-kr"))
+        subprocess.run(self.git + ["add", "."], check=True)
+        subprocess.run(self.git + ["commit", "-qm", "k"], check=True)
+        self.hook("prompt")
+        with open(os.path.join(self.d, "k.c"), "wb") as f:      # e.g. a python script rewrote it as UTF-8
+            f.write("/* 한글 */\nint x;\n".encode("utf-8"))
+        code, out = self.stop()
+        self.assertEqual(code, 2, out)
+        self.assertIn("Encoding damaged", out)
+
+    def test_user_edits_and_questions_do_not_trigger(self):
+        self.write(".harness.json", json.dumps({"verify": "false"}))
+        self.write("a.py", "x = 2  # the user's own edit\n")
+        self.hook("prompt")                         # turn starts with the user's changes in the tree
+        self.assertEqual(self.stop(), (0, ""))      # agent only answered: nothing runs
+        self.hook("prompt")
+        self.write("b.py", "y = 1\n")              # this turn the agent changes something
+        self.assertEqual(self.stop()[0], 2)         # verify runs (and fails)
+
+    def test_clean_tree_is_silent(self):
+        self.assertEqual(self.stop(), (0, ""))
+
+    def test_verify_fail_blocks_then_gives_up(self):
+        self.write(".harness.json", json.dumps({"verify": "false"}))
+        for i in range(3):
+            code, out = self.stop()
+            self.assertEqual(code, 2, out)
+            self.assertIn("try {}/3".format(i + 1), out)
+        code, out = self.stop()
+        self.assertEqual(code, 0)
+        self.assertIn("still failing", out)
+
+    def test_verify_pass_and_stub_warning_once(self):
+        self.write(".harness.json", json.dumps({"verify": "true"}))
+        self.write("a.py", "def f():\n    raise NotImplementedError\n")
+        code, out = self.stop()
+        self.assertEqual(code, 2)
+        self.assertIn("stub", out)
+        code, out = self.stop()
+        self.assertEqual(code, 0)
+        self.assertIn("verified", out)
+        self.assertEqual(self.stop(), (0, ""))  # unchanged since last check
+
+    def test_no_verify_is_reported_unverified(self):
+        self.write("b.py", "y = 2\n")
+        code, out = self.stop()
+        self.assertEqual(code, 0)
+        self.assertIn("unverified", out)

@@ -1,0 +1,10 @@
+{
+  "name": "agent-harness",
+  "plugins": [
+    {
+      "name": "agent-harness",
+      "source": { "source": "url", "url": "https://github.com/JangGiWon/agent-harness.git", "ref": "main" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }
+    }
+  ]
+}
