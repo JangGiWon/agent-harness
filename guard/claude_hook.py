@@ -2,12 +2,14 @@
 
 usage: claude_hook.py pre    (PreToolUse, every tool: built-in guards, then .harness.json rules)
        claude_hook.py post   (PostToolUse: Edit, Write, MultiEdit; encoding check)
+       claude_hook.py start  (SessionStart: add the configured session_start text to the agent's context)
        claude_hook.py prompt (UserPromptSubmit: remember the work tree at the start of the turn)
        claude_hook.py stop   (Stop: completion check and verify, only if the agent changed the tree this turn)
 """
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,7 +19,7 @@ import core  # noqa: E402
 
 
 def file_path(tool_input):
-    return tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    return core.slash(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
 
 
 def pre(event, root, config):
@@ -41,7 +43,7 @@ def pre(event, root, config):
         for p in writes:
             hit = hit or core.check_rules_file(p, config)
         return hit or (None, None)
-    path = file_path(ti) or (ti.get("path") if tool == "Grep" else "")
+    path = file_path(ti) or (core.slash(ti.get("path") or "") if tool == "Grep" else "")
     if path:
         if tool in ("Read", "Grep"):
             why = core.check_secret(path, config)
@@ -63,7 +65,7 @@ def post(event, root, config):
     path = file_path(event.get("tool_input", {}))
     if not (config.get("keep_encoding") and root and path and os.path.isfile(path)):
         return None
-    rel = os.path.relpath(os.path.abspath(path), root)
+    rel = core.slash(os.path.relpath(os.path.abspath(path), root))
     r = subprocess.run(["git", "-C", root, "show", "HEAD:" + rel], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     old = r.stdout if r.returncode == 0 else None
     with open(path, "rb") as f:
@@ -76,7 +78,9 @@ MAX_SCAN = 1000000    # bytes: larger files are skipped by the completion check
 
 
 def git(root, *args, raw=False):
-    r = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    # quotepath=off: git would print a Korean file name as "\354\227...", which is no path on disk
+    r = subprocess.run(["git", "-C", root, "-c", "core.quotepath=off"] + list(args),
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if r.returncode != 0:
         return None
     return r.stdout if raw else r.stdout.decode("utf-8", "replace")
@@ -90,7 +94,7 @@ def read_bytes(path):
     try:
         with open(path, "rb") as f:
             return f.read()
-    except OSError:
+    except (OSError, UnicodeError):
         return None
 
 
@@ -106,7 +110,7 @@ def file_hash(path):
         with open(path, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
                 h.update(chunk)
-    except OSError:
+    except (OSError, UnicodeError):
         return "missing"
     return h.hexdigest()
 
@@ -129,14 +133,14 @@ def state_file(event):
 
 def load_state(event):
     try:
-        with open(state_file(event)) as f:
+        with open(state_file(event), encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
 
 
 def save_state(event, state):
-    with open(state_file(event), "w") as f:
+    with open(state_file(event), "w", encoding="utf-8") as f:
         json.dump(state, f)
 
 
@@ -229,7 +233,7 @@ def stop(event, root, config):
         return None, "[agent-harness] unverified: no verify command in .harness.json" + note
     timeout = min(config.get("verify_timeout", 600), HOOK_TIMEOUT - 60)
     try:
-        r = subprocess.run(cmd, shell=True, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        r = subprocess.run(shell_argv(cmd), cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
         ok, out = r.returncode == 0, r.stdout.decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
         ok, out = False, "timed out after {}s".format(timeout)
@@ -241,13 +245,33 @@ def stop(event, root, config):
                 "Fix the cause, not the test. Last output:\n" + "\n".join(out.splitlines()[-40:]))
 
 
+def shell_argv(cmd):
+    """Run verify with bash like the agent's own shell. On Windows that is Git Bash, not cmd.exe
+    (and not System32\\bash.exe, which starts WSL)."""
+    if not core.WINDOWS:
+        return ["/bin/sh", "-c", cmd]
+    cands = [os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", "")]
+    git_exe = shutil.which("git")
+    if git_exe:  # <Git>/cmd/git.exe -> <Git>/bin/bash.exe
+        cands.append(os.path.join(os.path.dirname(os.path.dirname(git_exe)), "bin", "bash.exe"))
+    cands += [r"C:\Program Files\Git\bin\bash.exe", shutil.which("bash") or ""]
+    for c in cands:
+        if c and os.path.isfile(c) and "system32" not in c.lower():
+            return [c, "-c", cmd]
+    return ["cmd", "/c", cmd]
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
-        event = json.load(sys.stdin)
+        event = json.loads(sys.stdin.buffer.read().decode("utf-8"))  # not the locale codec (CP949 on Korean Windows)
         root, config, errors = core.find_config(event.get("cwd") or os.getcwd())
         msg, why, effect = None, None, "block"
-        if mode == "prompt":
+        if mode == "start":
+            text = config.get("session_start", "").strip()
+            if text:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
+        elif mode == "prompt":
             prompt(event, root)
         elif mode == "stop":
             why, msg = stop(event, root, config)
@@ -268,7 +292,8 @@ def main():
     if out:
         print(json.dumps(out))
     if why:
-        sys.stderr.write("[agent-harness] " + why + "\n")
+        sys.stderr.buffer.write(("[agent-harness] " + why + "\n").encode("utf-8"))
+        sys.stderr.flush()
         sys.exit(2)
 
 

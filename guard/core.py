@@ -20,9 +20,36 @@ RM_DANGER_TARGETS = {"/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "*", ".", "
 
 MEMORY_RE = re.compile(r"/\.claude/projects/[^/]+/memory/")
 
+WINDOWS = os.name == "nt"
+
+
+def slash(p):
+    """Paths are compared with / everywhere: Windows gives C:\\x\\y, the agent's shell gives /c/x/y."""
+    return p.replace("\\", "/")
+
+
+def full(p, real=False):
+    """Absolute path with / separators (real=True also resolves symlinks)."""
+    if real:
+        try:
+            return slash(os.path.realpath(p))
+        except (UnicodeError, OSError, ValueError):  # a non-UTF-8 file system encoding cannot stat a Korean name
+            pass
+    return slash(os.path.abspath(p))
+
+
+def _rel(path, root):
+    """path relative to root with /, or None when outside it. Case-insensitive on Windows."""
+    a, r = path.rstrip("/"), root.rstrip("/")
+    if WINDOWS:
+        a, r = a.lower(), r.lower()
+    if a == r:
+        return "."
+    return a[len(r) + 1:] if a.startswith(r + "/") else None
+
 
 CONFIG_TYPES = {"deny_commands": list, "protected_paths": list, "keep_encoding": bool, "allow_paths": list,
-                "verify": str, "verify_timeout": int, "rules": list}
+                "verify": str, "verify_timeout": int, "rules": list, "session_start": str}
 RULE_KEYS = {"name", "pattern", "message", "tools", "effect"}
 
 
@@ -69,7 +96,7 @@ DEFAULTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "
 def _load(path):
     """(usable config, [errors]) from one JSON file."""
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             raw = json.load(f)
     except ValueError as e:
         return {}, ["{} is not valid JSON: {}".format(path, e)]
@@ -297,7 +324,11 @@ def bash_writes(command, cwd):
 
 
 def _resolve(p, cwd):
-    return os.path.normpath(os.path.join(cwd, os.path.expandvars(os.path.expanduser(p))))
+    p = os.path.expandvars(os.path.expanduser(p))
+    m = re.match(r"^/([a-zA-Z])(/|$)", p)
+    if WINDOWS and m:  # Git Bash /c/Users/x -> C:/Users/x
+        p = m.group(1).upper() + ":/" + p[3:]
+    return slash(os.path.normpath(os.path.join(cwd, p)))
 
 
 def _dangerous(seg):
@@ -338,7 +369,7 @@ def check_command(command, config):
                 return why
             for d in deny:
                 if words[:len(d)] == d:
-                    return "'{}' is denied in this project (.harness.json deny_commands). Leave it to the user.".format(" ".join(d))
+                    return "'{}' is denied (deny_commands in .harness.json or the plugin's defaults.json). Leave it to the user.".format(" ".join(d))
         # shortcut: only literal file arguments are checked (not globs, $VARS or paths built at runtime)
         for a in words[1:] + writes + reads:
             if a.startswith("-") or re.search(r"[*?\[$]", a):
@@ -350,12 +381,13 @@ def check_command(command, config):
 
 
 def check_secret(path, config):
-    base = os.path.basename(path.rstrip("/"))
+    path = slash(path)
+    base = path.rstrip("/").rsplit("/", 1)[-1]
     if not base or base in SECRET_OK:
         return None
     if not any(fnmatch.fnmatch(base, g) for g in SECRET_GLOBS):
         return None
-    if any(fnmatch.fnmatch(path, g) or fnmatch.fnmatch(base, g) for g in config.get("allow_paths", [])):
+    if any(fnmatch.fnmatch(path, slash(g)) or fnmatch.fnmatch(base, g) for g in config.get("allow_paths", [])):
         return None
     return ("{} looks like a secret (key, token or credentials). Do not read or change it; "
             "ask the user, or add it to allow_paths in .harness.json if it is test data.").format(path)
@@ -363,31 +395,31 @@ def check_secret(path, config):
 
 def check_write(path, root, config):
     """Deny edits to local agent memory, the harness config, and the project's protected_paths."""
-    ap, rp = os.path.abspath(path), os.path.realpath(path)
-    if MEMORY_RE.search(ap) or MEMORY_RE.search(rp):
+    cands = {full(path), full(path, real=True)}
+    if any(MEMORY_RE.search(c) for c in cands):
         return ("Do not write the agent's local memory folder: it stays on this PC only. "
                 "Write memory about the user to the Obsidian vault (obsidian-brain skill), "
                 "and project decisions to the project's docs.")
-    if os.path.basename(rp) == CONFIG_NAME or os.path.basename(ap) == CONFIG_NAME:
+    if any(c.rsplit("/", 1)[-1] == CONFIG_NAME for c in cands):
         return "Do not change .harness.json to get past a check. Ask the user to change it."
     if root:
-        root = os.path.realpath(root)
-        for cand in {rp, ap}:
-            rel = os.path.relpath(cand, root)
-            if rel.startswith(".."):
-                continue
+        roots = {full(root), full(root, real=True)}
+        for rel in {_rel(c, r) for c in cands for r in roots} - {None}:
             for p in config.get("protected_paths", []):
-                if rel == p.rstrip("/") or rel.startswith(p.rstrip("/") + "/") or fnmatch.fnmatch(rel, p):
+                q = slash(p).rstrip("/")
+                if WINDOWS:
+                    q = q.lower()
+                if rel == q or rel.startswith(q + "/") or fnmatch.fnmatch(rel, slash(p).lower() if WINDOWS else slash(p)):
                     return "{} is protected in this project (.harness.json protected_paths): {}. Do not change it.".format(rel, p)
     return check_secret(path, config)
 
 
-AGENT_CONFIG_RE = re.compile(r"/\.claude/(settings(\.local)?\.json$|plugins/)|/\.codex/(config\.toml|hooks\.json)$")
+AGENT_CONFIG_RE = re.compile(r"/\.claude/(settings(\.local)?\.json$|plugins/)|/\.codex/(config\.toml|hooks\.json)$", re.I if WINDOWS else 0)
 
 
 def check_agent_config(path):
     """Changing the agent's own settings or plugins can switch the harness off: the user confirms (ask)."""
-    if AGENT_CONFIG_RE.search(os.path.abspath(path)) or AGENT_CONFIG_RE.search(os.path.realpath(path)):
+    if AGENT_CONFIG_RE.search(full(path)) or AGENT_CONFIG_RE.search(full(path, real=True)):
         return "{} is the agent's own settings or plugin code; changing it can turn hooks off. The user confirms.".format(path)
     return None
 

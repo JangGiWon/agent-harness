@@ -12,6 +12,7 @@
 | 기억 위치 강제 | `~/.claude/projects/*/memory/` 쓰기 차단 → Obsidian 볼트나 프로젝트 문서로 | hook | 해당 없음 |
 | 프로젝트 규칙 | `.harness.json`의 금지 명령, 보호 경로, 인코딩 유지 | hook | 다음 버전 |
 | 사용자 규칙 | `.harness.json`의 `rules`: 정규식이 맞으면 막거나(`block`) 사람에게 묻는다(`ask`). 코드 수정 없이 한 줄로 추가 | hook | 다음 버전 |
+| 세션 시작 지시 | `session_start` 글을 세션 시작 때 에이전트 맥락에 넣는다(기본값: 볼트 기억 목록 먼저 읽기) | hook | |
 | 설정 검사 | `.harness.json`이 잘못되면 매번 사용자에게 알리고, 맞는 부분과 기본 차단은 계속 적용 | hook | |
 | 완료 검사 | 끝내려 할 때 새로 넣은 테스트 건너뛰기(`skip`, `DISABLED_`, `GTEST_SKIP` 등)·stub(`NotImplementedError`, `todo!()`)·지운 테스트 파일을 찾아 한 번 되돌려 보낸다 | Stop hook | 다음 버전 |
 | 검증 루프 | 끝내려 할 때 `.harness.json`의 `verify` 명령을 돌려 실패하면 계속 작업하게 한다(최대 3번) | Stop hook | 다음 버전 |
@@ -33,13 +34,24 @@ codex plugin marketplace add JangGiWon/agent-harness
 codex plugin add agent-harness@agent-harness
 ```
 
-필요한 것: `python3` (3.6 이상, 3.6·3.11·3.12에서 시험), `git`.
+필요한 것: Python 3.6 이상(3.6·3.11·3.12에서 시험), `git`, `sh`.
+
+### Windows
+
+- Python을 설치한다(python.org 설치본 또는 `winget install Python.Python.3.12`). hook은 `python3` → `python` → `py` 순서로 쓸 수 있는 Python 3을 찾는다. Microsoft Store로 연결만 하는 가짜 `python3`는 건너뛴다. 하나도 없으면 매번 "guards are OFF"를 보인다.
+- hook 명령은 `sh`로 실행된다. Windows용 Claude Code가 쓰는 Git for Windows에 들어 있다.
+- 경로는 `\`와 `/`, `C:\`와 Git Bash의 `/c/`를 같게 보고, 보호 경로는 대소문자를 가리지 않는다.
+- 설정 파일·입출력은 UTF-8로 읽는다(한국어 Windows 기본값 CP949와 무관).
+- `verify`는 Git Bash로 실행한다(`CLAUDE_CODE_GIT_BASH_PATH` → git 옆 `bin/bash.exe` → 기본 설치 경로). WSL의 `System32\bash.exe`는 쓰지 않는다. 그래서 `.harness.json`의 `verify`는 bash 문법으로 쓴다.
+- Windows 동작은 Linux에서 흉내 낸 시험으로만 확인했다. 실제 Windows에서 처음 쓸 때 `git commit`이 막히는지 확인한다.
 
 ## 기본 설정 (`defaults.json`)
 
 이 저장소의 `defaults.json`은 모든 프로젝트에 적용된다. 형식은 `.harness.json`과 같다. 저장소를 고치고 push하면 모든 PC에 똑같이 퍼진다.
 
-지금은 에이전트의 `git commit`, `git push`를 막는다. 커밋은 사람이 해서 AI가 contributor로 남지 않게 한다.
+지금 들어 있는 것:
+- `deny_commands`: 에이전트의 `git commit`, `git push`를 막는다. 커밋은 사람이 해서 AI가 contributor로 남지 않게 한다.
+- `session_start`: 세션이 시작될 때(새 세션, 재개, /clear, 압축 뒤) 에이전트 맥락에 넣는 글. 일상 대화에서도 첫 답 전에 Obsidian 볼트의 기억 목록을 읽게 한다. hook은 MCP를 부를 수 없어서, 읽는 것은 에이전트가 obsidian MCP로 한다. 비우면 아무것도 넣지 않는다.
 
 ## 프로젝트 설정
 

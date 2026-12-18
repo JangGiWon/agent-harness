@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/guard/claude_hook.py\" pre",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/guard/run.sh\" pre",
             "timeout": 10
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/guard/claude_hook.py\" post",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/guard/run.sh\" post",
             "timeout": 10
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/guard/claude_hook.py\" stop",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/guard/run.sh\" stop",
             "timeout": 900
           }
         ]
@@ -40,7 +40,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/guard/claude_hook.py\" prompt",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/guard/run.sh\" prompt",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/guard/run.sh\" start",
             "timeout": 10
           }
         ]

@@ -95,6 +95,50 @@ class Holes(unittest.TestCase):
         self.assertIsNone(core.check_agent_config(home + "/agent-harness/hooks/hooks.json"))
 
 
+class WindowsPaths(unittest.TestCase):
+    """Windows behaviour simulated on any OS: backslashes, drive letters, Git Bash /c/ paths, case."""
+    CFG = {"protected_paths": ["ntlip7/devlib/"], "rules": [
+        {"name": "swcom", "tools": "Edit|Write", "pattern": "/src/include/SWCOM\\.h$", "message": "m"}]}
+
+    def setUp(self):
+        self.saved = core.WINDOWS
+        core.WINDOWS = True
+
+    def tearDown(self):
+        core.WINDOWS = self.saved
+
+    def test_backslash_paths_are_caught(self):
+        self.assertIsNotNone(core.check_write("C:\\Users\\me\\.claude\\projects\\p\\memory\\a.md", None, {}))
+        self.assertIsNotNone(core.check_agent_config("C:\\Users\\me\\.claude\\settings.json"))
+        self.assertIsNotNone(core.check_secret("C:\\proj\\.env", {}))
+        self.assertIsNotNone(core.check_write("C:\\proj\\.harness.json", "C:\\proj", {}))
+
+    def test_protected_is_case_insensitive(self):
+        self.assertEqual(core._rel("C:/Proj/NTLIP7/devlib/a.h", "c:/proj"), "ntlip7/devlib/a.h")
+        self.assertIsNone(core._rel("C:/other/a.h", "C:/proj"))
+
+    def test_git_bash_paths(self):
+        self.assertTrue(core._resolve("/c/Users/me/a.txt", "/x").endswith("C:/Users/me/a.txt"))
+        cfg, _ = core.validate_config(self.CFG)
+        self.assertIsNotNone(core.check_rules_file(core.slash("C:\\v\\src\\include\\SWCOM.h"), cfg))
+
+
+class Utf8(unittest.TestCase):
+    def test_non_utf8_locale(self):
+        """Korean Windows reads files and stdin as CP949 by default; the hook must not care."""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".harness.json"), "w", encoding="utf-8") as f:
+                json.dump({"rules": [{"name": "k", "tools": "Write", "pattern": "한글", "message": "한글 메시지"}]},
+                          f, ensure_ascii=False)
+            env = dict(os.environ, PYTHONIOENCODING="cp949", LC_ALL="C", LANG="C",
+                       PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+            r = subprocess.run([sys.executable, HOOK, "pre"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               input=json.dumps({"cwd": d, "tool_name": "Write",
+                                                 "tool_input": {"file_path": d + "/한글.txt"}}, ensure_ascii=False).encode("utf-8"))
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("한글 메시지", r.stderr.decode("utf-8"))
+
+
 class Write(unittest.TestCase):
     def test_memory(self):
         self.assertIsNotNone(core.check_write("/home/u/.claude/projects/-home-u-x/memory/a.md", None, {}))
@@ -158,6 +202,13 @@ class Defaults(unittest.TestCase):
             root, cfg, errs = core.find_config(proj, dp)
             self.assertEqual(cfg["deny_commands"], ["git commit", "git push"])
             self.assertEqual(cfg["verify"], "true")
+
+    def test_session_start_text(self):
+        r = subprocess.run([sys.executable, HOOK, "start"], input=json.dumps({"cwd": tempfile.gettempdir()}).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out = json.loads(r.stdout.decode())["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "SessionStart")
+        self.assertIn("에이전트 기억", out["additionalContext"])
 
     def test_shipped_defaults_block_commit_without_project_config(self):
         r = subprocess.run([sys.executable, HOOK, "pre"], input=json.dumps(
@@ -302,6 +353,14 @@ class StopHook(unittest.TestCase):
         code, out = self.stop()
         self.assertEqual(code, 2, out)
         self.assertIn("Encoding damaged", out)
+
+    def test_korean_file_name(self):
+        self.write(".harness.json", json.dumps({"verify": "true"}))
+        self.hook("prompt")
+        self.write("한글_test.py", "@unittest.skip('x')\n")   # git would print this name quoted without quotepath=off
+        code, out = self.stop()
+        self.assertEqual(code, 2, out)
+        self.assertIn("한글_test.py", out)
 
     def test_user_edits_and_questions_do_not_trigger(self):
         self.write(".harness.json", json.dumps({"verify": "false"}))
