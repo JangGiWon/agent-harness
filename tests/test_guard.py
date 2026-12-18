@@ -210,11 +210,14 @@ class Defaults(unittest.TestCase):
         self.assertEqual(out["hookEventName"], "SessionStart")
         self.assertIn("에이전트 기억", out["additionalContext"])
 
-    def test_shipped_defaults_block_commit_without_project_config(self):
-        r = subprocess.run([sys.executable, HOOK, "pre"], input=json.dumps(
-            {"cwd": tempfile.gettempdir(), "tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}).encode(),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.assertEqual(r.returncode, 2, r.stderr)
+    def test_shipped_defaults_ask_before_commit_and_push(self):
+        for cmd, asked in [("git commit -m x", True), ("cd src && git -C . push origin main", True),
+                           ("git log --oneline", False), ("echo commit", False)]:
+            r = subprocess.run([sys.executable, HOOK, "pre"], input=json.dumps(
+                {"cwd": tempfile.gettempdir(), "tool_name": "Bash", "tool_input": {"command": cmd}}).encode(),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual('"ask"' in r.stdout.decode(), asked, cmd)
 
 
 class Completion(unittest.TestCase):

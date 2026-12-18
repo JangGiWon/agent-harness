@@ -43,14 +43,14 @@ codex plugin add agent-harness@agent-harness
 - 경로는 `\`와 `/`, `C:\`와 Git Bash의 `/c/`를 같게 보고, 보호 경로는 대소문자를 가리지 않는다.
 - 설정 파일·입출력은 UTF-8로 읽는다(한국어 Windows 기본값 CP949와 무관).
 - `verify`는 Git Bash로 실행한다(`CLAUDE_CODE_GIT_BASH_PATH` → git 옆 `bin/bash.exe` → 기본 설치 경로). WSL의 `System32\bash.exe`는 쓰지 않는다. 그래서 `.harness.json`의 `verify`는 bash 문법으로 쓴다.
-- Windows 동작은 Linux에서 흉내 낸 시험으로만 확인했다. 실제 Windows에서 처음 쓸 때 `git commit`이 막히는지 확인한다.
+- Windows 동작은 Linux에서 흉내 낸 시험으로만 확인했다. 실제 Windows에서 처음 쓸 때 `git commit`에 확인 창이 뜨는지, `.env` 읽기가 막히는지 확인한다.
 
 ## 기본 설정 (`defaults.json`)
 
 이 저장소의 `defaults.json`은 모든 프로젝트에 적용된다. 형식은 `.harness.json`과 같다. 저장소를 고치고 push하면 모든 PC에 똑같이 퍼진다.
 
 지금 들어 있는 것:
-- `deny_commands`: 에이전트의 `git commit`, `git push`를 막는다. 커밋은 사람이 해서 AI가 contributor로 남지 않게 한다.
+- `rules`의 `commit-push`: 에이전트가 `git commit`, `git push`를 하려 하면 확인 창을 띄운다(`ask`). 시킨 경우에만 승인하고, 커밋 메시지에 AI 표기 줄을 넣지 않게 한다. 아예 막으려면 프로젝트 `.harness.json`의 `deny_commands`에 넣는다.
 - `session_start`: 세션이 시작될 때(새 세션, 재개, /clear, 압축 뒤) 에이전트 맥락에 넣는 글. 일상 대화에서도 첫 답 전에 Obsidian 볼트의 기억 목록을 읽게 한다. hook은 MCP를 부를 수 없어서, 읽는 것은 에이전트가 obsidian MCP로 한다. 비우면 아무것도 넣지 않는다.
 
 ## 프로젝트 설정
