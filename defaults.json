@@ -3,5 +3,5 @@
     "git commit",
     "git push"
   ],
-  "session_start": "Before your first reply in this session, even for small talk: read the Obsidian vault's AGENTS.md and the memory list 70-Agent/에이전트 기억.md with the obsidian MCP (skill: obsidian-brain), and open only the memory notes that bear on the request. Save new memories to the vault, never to the local memory folder. If the vault is unreachable, say so in one line and carry on."
+  "session_start": "Before your first reply in this session, even for small talk: read the Obsidian vault's AGENTS.md and the memory list 70-Agent/에이전트 기억.md with the obsidian MCP (skill: obsidian-brain), and open only the memory notes that bear on the request. Save new memories to the vault, never to the local memory folder. When a conversation reaches a conclusion worth finding again, coding or not, add it to the vault wiki (obsidian-brain Ingest) without being asked; never store the whole conversation. If the vault is unreachable, say so in one line and carry on."
 }

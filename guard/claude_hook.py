@@ -231,6 +231,11 @@ def stop(event, root, config):
         check["done"] = True
         save()
         return None, "[agent-harness] unverified: no verify command in .harness.json" + note
+    scope = config.get("verify_paths")
+    if scope and not any(core.in_paths(core._rel(core.full(os.path.join(top, p)), core.full(root)) or "", scope) for p in files):
+        check["done"] = True
+        save()
+        return None, None  # nothing the build depends on changed (docs, notes)
     timeout = min(config.get("verify_timeout", 600), HOOK_TIMEOUT - 60)
     try:
         r = subprocess.run(shell_argv(cmd), cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)

@@ -321,6 +321,17 @@ class StopHook(unittest.TestCase):
     def stop(self):
         return self.hook("stop")
 
+    def test_verify_paths_skips_unrelated_edits(self):
+        os.makedirs(os.path.join(self.d, "src"))
+        self.write(".harness.json", json.dumps({"verify": "false", "verify_paths": ["src/"]}))
+        self.hook("prompt")
+        self.write("README.md", "docs\n")
+        self.assertEqual(self.stop(), (0, ""))
+        self.write("src/b.py", "y = 2\n")
+        code, out = self.stop()
+        self.assertEqual(code, 2, out)
+        self.assertIn("Verify failed", out)
+
     def test_agent_commit_is_still_checked(self):
         self.write(".harness.json", json.dumps({"verify": "true"}))
         subprocess.run(self.git + ["add", ".harness.json"], check=True)

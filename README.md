@@ -65,6 +65,7 @@ codex plugin add agent-harness@agent-harness
   "allow_paths": ["tests/certs/*.pem"],
   "verify": "make && make test",
   "verify_timeout": 600,
+  "verify_paths": ["src/", "tests/", "Makefile"],
   "rules": [
     {"name": "generated-header", "tools": "Edit|Write", "pattern": "include/generated\\.h$",
      "message": "생성 파일이다. gen/ 의 생성기를 고치고 다시 생성한다."},
@@ -80,6 +81,7 @@ codex plugin add agent-harness@agent-harness
 - `allow_paths`: 비밀 파일 패턴에 걸리지만 시험 데이터인 경로.
 - `verify`: 프로젝트 루트에서 실행할 검증 명령. 이번 응답에서 에이전트가 파일을 바꿨고, 마지막 검사 뒤로 바뀐 게 있을 때만 돈다.
 - `verify_timeout`: 초. 기본 600.
+- `verify_paths`: 루트 기준 경로나 glob. 에이전트가 고친 파일이 하나도 여기에 없으면 verify를 건너뛴다(문서만 고친 경우 등). 생략하면 늘 돈다.
 - `rules`: 위에서부터 처음 맞는 규칙 하나가 적용된다. 기본 차단(위험 명령, 비밀 파일 등)이 먼저다.
   - `tools`: 에이전트의 도구 이름에 맞출 정규식(전체 일치). 생략하면 모든 도구. Claude는 `Bash`, `Read`, `Edit`, `Write`, `mcp__서버__도구` 등.
   - `pattern`: 셸 명령은 명령 문자열에, 파일 도구는 파일 경로에, 그 밖의 도구는 입력 JSON에 맞춘다(search).

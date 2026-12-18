@@ -38,6 +38,17 @@ def full(p, real=False):
     return slash(os.path.abspath(p))
 
 
+def in_paths(rel, patterns):
+    """The first pattern (a root-relative folder, file or glob) that covers rel, or None."""
+    for p in patterns:
+        q, g = slash(p).rstrip("/"), slash(p)
+        if WINDOWS:
+            q, g = q.lower(), g.lower()
+        if rel == q or rel.startswith(q + "/") or fnmatch.fnmatch(rel, g):
+            return p
+    return None
+
+
 def _rel(path, root):
     """path relative to root with /, or None when outside it. Case-insensitive on Windows."""
     a, r = path.rstrip("/"), root.rstrip("/")
@@ -49,7 +60,7 @@ def _rel(path, root):
 
 
 CONFIG_TYPES = {"deny_commands": list, "protected_paths": list, "keep_encoding": bool, "allow_paths": list,
-                "verify": str, "verify_timeout": int, "rules": list, "session_start": str}
+                "verify": str, "verify_timeout": int, "verify_paths": list, "rules": list, "session_start": str}
 RULE_KEYS = {"name", "pattern", "message", "tools", "effect"}
 
 
@@ -405,12 +416,9 @@ def check_write(path, root, config):
     if root:
         roots = {full(root), full(root, real=True)}
         for rel in {_rel(c, r) for c in cands for r in roots} - {None}:
-            for p in config.get("protected_paths", []):
-                q = slash(p).rstrip("/")
-                if WINDOWS:
-                    q = q.lower()
-                if rel == q or rel.startswith(q + "/") or fnmatch.fnmatch(rel, slash(p).lower() if WINDOWS else slash(p)):
-                    return "{} is protected in this project (.harness.json protected_paths): {}. Do not change it.".format(rel, p)
+            p = in_paths(rel, config.get("protected_paths", []))
+            if p:
+                return "{} is protected in this project (.harness.json protected_paths): {}. Do not change it.".format(rel, p)
     return check_secret(path, config)
 
 
