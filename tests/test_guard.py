@@ -11,6 +11,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "guard"))
 import core  # noqa: E402
 
+os.environ["AGENT_HARNESS_USER_CONFIG"] = os.path.join(HERE, "no-user-config.json")  # tests never read ~/.agent-harness.json
+
 HOOK = os.path.join(HERE, "..", "guard", "claude_hook.py")
 VEIR = {"deny_commands": ["git commit", "git push"], "protected_paths": ["ntlip7/devlib/", "tests/third_party"],
         "keep_encoding": True, "allow_paths": ["tests/certs/*.pem"]}
@@ -37,7 +39,7 @@ class Command(unittest.TestCase):
     def test_project_deny(self):
         self.deny("git commit -m x", VEIR)
         self.deny("cd src && make && LANG=C git push origin", VEIR)
-        self.allow("git commit -m x")  # core alone: the commit ban comes from defaults.json
+        self.allow("git commit -m x")  # core alone: a commit ban comes from a config
         self.allow("git log --oneline", VEIR)
 
     def test_secret_args(self):
@@ -51,7 +53,7 @@ class Command(unittest.TestCase):
 
 class Holes(unittest.TestCase):
     """Bypasses found in review: each must now be blocked."""
-    CFG = {"deny_commands": ["git commit"], "protected_paths": ["ntlip7/devlib/"]}
+    CFG = {"deny_commands": ["git commit"], "protected_paths": ["ntlip7/devlib/"], "block_local_memory": True}
 
     def blocked(self, cmd, cwd="/r"):
         if core.check_command(cmd, self.CFG):
@@ -108,7 +110,8 @@ class WindowsPaths(unittest.TestCase):
         core.WINDOWS = self.saved
 
     def test_backslash_paths_are_caught(self):
-        self.assertIsNotNone(core.check_write("C:\\Users\\me\\.claude\\projects\\p\\memory\\a.md", None, {}))
+        self.assertIsNotNone(core.check_write("C:\\Users\\me\\.claude\\projects\\p\\memory\\a.md", None,
+                                              {"block_local_memory": True}))
         self.assertIsNotNone(core.check_agent_config("C:\\Users\\me\\.claude\\settings.json"))
         self.assertIsNotNone(core.check_secret("C:\\proj\\.env", {}))
         self.assertIsNotNone(core.check_write("C:\\proj\\.harness.json", "C:\\proj", {}))
@@ -141,8 +144,10 @@ class Utf8(unittest.TestCase):
 
 class Write(unittest.TestCase):
     def test_memory(self):
-        self.assertIsNotNone(core.check_write("/home/u/.claude/projects/-home-u-x/memory/a.md", None, {}))
-        self.assertIsNone(core.check_write("/home/u/notes/memory/a.md", None, {}))
+        on = {"block_local_memory": True}
+        self.assertIsNotNone(core.check_write("/home/u/.claude/projects/-home-u-x/memory/a.md", None, on))
+        self.assertIsNone(core.check_write("/home/u/.claude/projects/-home-u-x/memory/a.md", None, {}))  # off by default
+        self.assertIsNone(core.check_write("/home/u/notes/memory/a.md", None, on))
 
     def test_config_and_protected(self):
         self.assertIsNotNone(core.check_write("/r/.harness.json", "/r", {}))
@@ -210,21 +215,41 @@ class Defaults(unittest.TestCase):
             self.assertEqual(cfg["deny_commands"], ["git commit", "git push"])
             self.assertEqual(cfg["verify"], "true")
 
-    def test_session_start_text(self):
-        r = subprocess.run([sys.executable, HOOK, "start"], input=json.dumps({"cwd": tempfile.gettempdir()}).encode(),
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        out = json.loads(r.stdout.decode())["hookSpecificOutput"]
-        self.assertEqual(out["hookEventName"], "SessionStart")
-        self.assertIn("에이전트 기억", out["additionalContext"])
+    def test_user_layer_between_defaults_and_project(self):
+        with tempfile.TemporaryDirectory() as d:
+            dp, up = os.path.join(d, "defaults.json"), os.path.join(d, "user.json")
+            with open(dp, "w") as f:
+                json.dump({"deny_commands": ["a"]}, f)
+            with open(up, "w") as f:
+                json.dump({"deny_commands": ["b"], "session_start": "user", "block_local_memory": True}, f)
+            proj = os.path.join(d, "p")
+            os.makedirs(proj)
+            with open(os.path.join(proj, ".harness.json"), "w") as f:
+                json.dump({"deny_commands": ["c"], "session_start": "project"}, f)
+            os.environ["AGENT_HARNESS_USER_CONFIG"] = up
+            try:
+                _, cfg, errs = core.find_config(d, dp)
+                self.assertEqual((cfg["deny_commands"], cfg["session_start"], errs), (["a", "b"], "user", []))
+                _, cfg, _ = core.find_config(proj, dp)
+                self.assertEqual((cfg["deny_commands"], cfg["session_start"]), (["a", "b", "c"], "project"))
+                self.assertIsNotNone(core.check_write(up, None, {}))  # the agent cannot change the user's settings
+            finally:
+                os.environ["AGENT_HARNESS_USER_CONFIG"] = os.path.join(HERE, "no-user-config.json")
 
-    def test_shipped_defaults_ask_before_commit_and_push(self):
-        for cmd, asked in [("git commit -m x", True), ("cd src && git -C . push origin main", True),
-                           ("git log --oneline", False), ("echo commit", False)]:
-            r = subprocess.run([sys.executable, HOOK, "pre"], input=json.dumps(
-                {"cwd": tempfile.gettempdir(), "tool_name": "Bash", "tool_input": {"command": cmd}}).encode(),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual('"ask"' in r.stdout.decode(), asked, cmd)
+    def test_shipped_defaults_are_empty(self):
+        # personal policy (commit rules, memory location, session text) belongs in ~/.agent-harness.json
+        self.assertEqual(core.find_config(tempfile.gettempdir())[1], {})
+
+    def test_session_start_text_from_user_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            up = os.path.join(d, "user.json")
+            with open(up, "w") as f:
+                json.dump({"session_start": "read my notes"}, f)
+            r = subprocess.run([sys.executable, HOOK, "start"], input=json.dumps({"cwd": d}).encode(),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=dict(os.environ, AGENT_HARNESS_USER_CONFIG=up))
+            out = json.loads(r.stdout.decode())["hookSpecificOutput"]
+            self.assertEqual((out["hookEventName"], out["additionalContext"]), ("SessionStart", "read my notes"))
 
 
 class Completion(unittest.TestCase):

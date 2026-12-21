@@ -60,7 +60,8 @@ def _rel(path, root):
 
 
 CONFIG_TYPES = {"deny_commands": list, "protected_paths": list, "keep_encoding": bool, "allow_paths": list,
-                "verify": str, "verify_timeout": int, "verify_paths": list, "rules": list, "session_start": str}
+                "verify": str, "verify_timeout": int, "verify_paths": list, "rules": list, "session_start": str,
+                "block_local_memory": bool}
 RULE_KEYS = {"name", "pattern", "message", "tools", "effect"}
 
 
@@ -104,6 +105,11 @@ def validate_config(cfg):
 DEFAULTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "defaults.json")
 
 
+def user_config_path():
+    """The user's own settings for every project: ~/.agent-harness.json (AGENT_HARNESS_USER_CONFIG overrides)."""
+    return os.environ.get("AGENT_HARNESS_USER_CONFIG") or os.path.expanduser("~/.agent-harness.json")
+
+
 def _load(path):
     """(usable config, [errors]) from one JSON file."""
     try:
@@ -124,10 +130,14 @@ def _merge(base, over):
 
 
 def find_config(start, defaults_path=None):
-    """Return (project_root, usable config, [errors]). Plugin defaults.json applies everywhere;
-    a project's .harness.json adds to it. Without .harness.json the root is None."""
-    defaults_path = defaults_path or DEFAULTS_PATH
-    cfg, errors = _load(defaults_path) if os.path.isfile(defaults_path) else ({}, [])
+    """Return (project_root, usable config, [errors]). Plugin defaults.json, then the user's
+    ~/.agent-harness.json, then a project's .harness.json, each adding to the one before.
+    Without .harness.json the root is None."""
+    cfg, errors = {}, []
+    for layer in (defaults_path or DEFAULTS_PATH, user_config_path()):
+        if os.path.isfile(layer):
+            c, e = _load(layer)
+            cfg, errors = _merge(cfg, c), errors + e
     d = os.path.abspath(start or ".")
     while True:
         p = os.path.join(d, CONFIG_NAME)
@@ -411,10 +421,11 @@ def check_secret(path, config):
 def check_write(path, root, config):
     """Deny edits to local agent memory, the harness config, and the project's protected_paths."""
     cands = {full(path), full(path, real=True)}
-    if any(MEMORY_RE.search(c) for c in cands):
-        return ("Do not write the agent's local memory folder: it stays on this PC only. "
-                "Write memory about the user to the Obsidian vault (obsidian-brain skill), "
-                "and project decisions to the project's docs.")
+    if config.get("block_local_memory") and any(MEMORY_RE.search(c) for c in cands):
+        return ("Do not write the agent's local memory folder (block_local_memory): it stays on this PC only. "
+                "Keep memory where the user's instructions say, and project decisions in the project's docs.")
+    if full(user_config_path()) in cands and os.path.lexists(path):
+        return "Do not change the user's harness settings ({}). Ask the user to change them.".format(user_config_path())
     if any(c.rsplit("/", 1)[-1] == CONFIG_NAME for c in cands):
         if root is None and not os.path.lexists(path) and find_config(os.path.dirname(full(path)))[0] is None:
             return None  # a project's first config (harness-init): no rules above it to get past

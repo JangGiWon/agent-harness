@@ -9,10 +9,10 @@
 | `guard/core.py` | 판단 로직. 에이전트를 모른다 | | |
 | 위험 명령 차단 | `rm -rf /`, `git push --force`, `git reset --hard`, `git clean -f`, `DROP TABLE` 등. 막을 때 대안을 알려 준다 | hook | 다음 버전 |
 | 비밀 파일 보호 | `.env`, `*.pem`, `*.key`, `id_rsa` 등 읽기·쓰기·명령 인자 | hook | 다음 버전 |
-| 기억 위치 강제 | `~/.claude/projects/*/memory/` 쓰기 차단 → Obsidian 볼트나 프로젝트 문서로 | hook | 해당 없음 |
+| 기억 위치 강제 | `block_local_memory`를 켜면 `~/.claude/projects/*/memory/` 쓰기 차단 → 사용자가 정한 곳(노트 볼트, 프로젝트 문서)으로 | hook | 해당 없음 |
 | 프로젝트 규칙 | `.harness.json`의 금지 명령, 보호 경로, 인코딩 유지 | hook | 다음 버전 |
 | 사용자 규칙 | `.harness.json`의 `rules`: 정규식이 맞으면 막거나(`block`) 사람에게 묻는다(`ask`). 코드 수정 없이 한 줄로 추가 | hook | 다음 버전 |
-| 세션 시작 지시 | `session_start` 글을 세션 시작 때 에이전트 맥락에 넣는다(기본값: 볼트 기억 목록 먼저 읽기) | hook | |
+| 세션 시작 지시 | `session_start` 글을 세션 시작 때 에이전트 맥락에 넣는다(보통 사용자 층에 둔다) | hook | |
 | 설정 검사 | `.harness.json`이 잘못되면 매번 사용자에게 알리고, 맞는 부분과 기본 차단은 계속 적용 | hook | |
 | 완료 검사 | 끝내려 할 때 새로 넣은 테스트 건너뛰기(`skip`, `DISABLED_`, `GTEST_SKIP` 등)·stub(`NotImplementedError`, `todo!()`)·지운 테스트 파일을 찾아 한 번 되돌려 보낸다 | Stop hook | 다음 버전 |
 | 검증 루프 | 끝내려 할 때 `.harness.json`의 `verify` 명령을 돌려 실패하면 계속 작업하게 한다(최대 3번) | Stop hook | 다음 버전 |
@@ -46,17 +46,35 @@ codex plugin add agent-harness@agent-harness
 - `verify`는 Git Bash로 실행한다(`CLAUDE_CODE_GIT_BASH_PATH` → git 옆 `bin/bash.exe` → 기본 설치 경로). WSL의 `System32\bash.exe`는 쓰지 않는다. 그래서 `.harness.json`의 `verify`는 bash 문법으로 쓴다.
 - Windows 동작은 Linux에서 흉내 낸 시험으로만 확인했다. 실제 Windows에서 처음 쓸 때 `git commit`에 확인 창이 뜨는지, `.env` 읽기가 막히는지 확인한다.
 
-## 기본 설정 (`defaults.json`)
+## 설정 층
 
-이 저장소의 `defaults.json`은 모든 프로젝트에 적용된다. 형식은 `.harness.json`과 같다. 저장소를 고치고 push하면 모든 PC에 똑같이 퍼진다.
+설정은 세 층이고 형식은 모두 `.harness.json`과 같다. 목록(`deny_commands`, `rules` 등)은 합쳐지고, 나머지 값은 아래 층이 이긴다. 아래 층이 위 층의 규칙을 뺄 수는 없다.
 
-지금 들어 있는 것:
-- `rules`의 `commit-push`: 에이전트가 `git commit`, `git push`를 하려 하면 확인 창을 띄운다(`ask`). 시킨 경우에만 승인하고, 커밋 메시지에 AI 표기 줄을 넣지 않게 한다. 아예 막으려면 프로젝트 `.harness.json`의 `deny_commands`에 넣는다.
-- `session_start`: 세션이 시작될 때(새 세션, 재개, /clear, 압축 뒤) 에이전트 맥락에 넣는 글. 일상 대화에서도 첫 답 전에 Obsidian 볼트의 기억 목록을 읽게 한다. hook은 MCP를 부를 수 없어서, 읽는 것은 에이전트가 obsidian MCP로 한다. 비우면 아무것도 넣지 않는다.
+| 층 | 파일 | 무엇을 두나 |
+|---|---|---|
+| 플러그인 | 이 저장소의 `defaults.json` | 누구에게나 맞는 것만. 지금은 비어 있다(위험 명령·비밀 파일 차단은 코드에 들어 있다) |
+| 사용자 | `~/.agent-harness.json` | 그 사람의 방침: 커밋 확인 규칙, 기억 위치, 세션 시작 지시. 다른 PC에는 이 파일 하나만 복사한다 |
+| 프로젝트 | 저장소의 `.harness.json` | 그 저장소의 규칙, 보호 경로, 인코딩, verify |
+
+사용자 층에서 주로 쓰는 키:
+- `session_start`: 세션이 시작될 때(새 세션, 재개, /clear, 압축 뒤) 에이전트 맥락에 넣는 글. 예: 노트 볼트의 기억 목록을 먼저 읽게 한다. hook은 MCP를 부를 수 없어서, 읽는 것은 에이전트가 한다.
+- `block_local_memory`: `true`면 `~/.claude/projects/*/memory/` 쓰기를 막는다. 기억을 다른 곳(노트 볼트 등)에 모으는 사람이 켠다.
+- `rules`: 예를 들어 에이전트가 `git commit`·`git push`를 하려 하면 확인 창을 띄우는 규칙(`effect: ask`).
+
+```json
+{
+  "block_local_memory": true,
+  "session_start": "Before your first reply, read the memory list in my notes vault.",
+  "rules": [
+    {"name": "commit-push", "tools": "Bash", "pattern": "\\bgit\\b[^;&|\\n]*\\b(commit|push)\\b", "effect": "ask",
+     "message": "The user commits and pushes. Do it only when they asked for it in this turn."}
+  ]
+}
+```
 
 ## 프로젝트 설정
 
-프로젝트 루트에 `.harness.json`을 둔다. `defaults.json`에 더해진다: 목록(`deny_commands`, `rules` 등)은 합쳐지고, 나머지 값은 프로젝트 쪽이 이긴다. 프로젝트가 기본 규칙을 뺄 수는 없다. 둘 다 없으면 위험 명령·비밀 파일·기억 위치만 동작한다.
+프로젝트 루트에 `.harness.json`을 둔다. 위 두 층에 더해진다. 설정이 하나도 없으면 위험 명령·비밀 파일 차단만 동작한다.
 
 설정은 에이전트를 연 폴더가 아니라 다루는 파일 기준으로 찾는다(파일 도구는 그 파일, 셸 명령은 처음 쓰는 파일에서 위로 올라가며). 홈에서 열고 저장소 파일을 고쳐도 그 저장소의 규칙이 적용되고, 턴이 끝나면 에이전트가 고친 저장소마다 그 저장소의 `verify`가 돈다. 단, 셸 명령이 쓰는 파일로 알아보지 못하는 변경(스크립트가 고친 파일 등)은 연 폴더의 저장소에서만 점검된다.
 
@@ -92,7 +110,7 @@ codex plugin add agent-harness@agent-harness
 
 설정 확인: `python3 <플러그인 경로>/guard/core.py <프로젝트 폴더>` (문제가 있으면 exit 1)
 
-에이전트는 `.harness.json`을 고칠 수 없다. 사람이 고친다. 예외는 그 폴더에 적용되는 설정이 아직 하나도 없을 때 처음 만드는 것뿐이다(`harness-init` 스킬). 이미 설정이 있는 저장소 안에 하위 폴더 설정을 새로 만들어 규칙을 덮는 것은 막힌다.
+에이전트는 `.harness.json`과 `~/.agent-harness.json`을 고칠 수 없다. 사람이 고친다. 예외는 그 폴더에 적용되는 설정이 아직 하나도 없을 때 처음 만드는 것뿐이다(`harness-init` 스킬). 이미 설정이 있는 저장소 안에 하위 폴더 설정을 새로 만들어 규칙을 덮는 것은 막힌다.
 
 ## 한계
 

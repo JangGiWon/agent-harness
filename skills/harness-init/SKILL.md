@@ -17,10 +17,11 @@ only the user can change it. So get it right with the user before writing.
    - Vendored, third-party and generated code (`third_party/`, `vendor/`, `node_modules/`, generated headers).
    - Source files that are not UTF-8: `git ls-files | xargs file --mime-encoding | grep -v -e utf-8 -e us-ascii -e binary`.
 3. Draft the config. Leave a key out when there is nothing for it:
-   - `verify`: leave it out unless the user wants a build after every turn that changes files (by default the
-     user builds, or asks for a build in the request). If they want it: one shell command (bash syntax) that
-     builds and runs the tests; include the install step if tests link what the build installs; prefer the
-     fast test target.
+   - `verify`: it runs at the end of every turn that changes files under `verify_paths`, so decide from the
+     project whether that is worth it. Include it when there is a build-and-test command a person runs before
+     saying "done" and it finishes in a few minutes (prefer the fast test target; include the install step if
+     tests link what the build installs). Leave it out when the build is slow, needs a machine or service this
+     PC does not have, or the docs say people build by hand. Either way, say in step 4 which you chose and why.
    - `verify_timeout`: seconds, at most 840. `verify_paths`: the folders the build depends on (e.g. `["src/", "tests/"]`).
    - `protected_paths`: vendored, third-party and generated code, and folders the docs say not to touch.
    - `keep_encoding`: `true` if step 2 found non-UTF-8 source files.
@@ -31,6 +32,7 @@ only the user can change it. So get it right with the user before writing.
 4. Show the draft to the user with one line per key on why it is there, and what you did not find (no test
    command, unsure folders). Ask: write it as is, and commit it or keep it local to this PC? Wait for the answer.
 5. Write `.harness.json` at the repository root. If it stays local, add `.harness.json` to `.git/info/exclude`.
-6. If you wrote a `verify`, run it once. Report whether it passed and how long it took. If it fails, tell the user;
+6. If you wrote a `verify`, run it once. Report whether it passed and how long it took; if it took long enough to slow every turn, suggest leaving it
+   out. If it fails, tell the user;
    do not change the config yourself (you can't), suggest the line to change.
 7. If the repository has no `AGENTS.md`, offer the short one from this plugin's `templates/AGENTS.md`.
