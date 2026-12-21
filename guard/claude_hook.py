@@ -41,7 +41,7 @@ def pre(event, root, config):
     if tool == "Bash":
         command = ti.get("command", "")
         writes = core.bash_writes(command, cwd)
-        why = core.check_command(command, config)
+        why = core.check_command(command, config, cwd)
         for p in writes:
             why = why or core.check_write(p, root, config)
         if why:
@@ -50,7 +50,9 @@ def pre(event, root, config):
             why = core.check_agent_config(p)
             if why:
                 return "ask", why
-        hit = core.check_rules(tool, command, config)
+        hit = core.check_rules(tool, core._strip_heredocs(command), config)  # heredoc text is data (a file, a script)
+        for words, _, _ in core._segments(command):  # without wrappers and git options: `git -c a=b push` is `git push`
+            hit = hit or core.check_rules(tool, " ".join(words), config)
         for p in writes:
             hit = hit or core.check_rules_file(p, config)
         return hit or (None, None)
@@ -172,14 +174,14 @@ def prompt(event, cwd):
     save_state(event, state)
 
 
-def note_repo(event, path):
-    """PreToolUse of a write: the session may have been opened outside the repo (e.g. in home),
-    so the repo of the written file gets its baseline now, before the write, and Stop checks it too."""
+def note_repo(event, folder):
+    """PreToolUse of a write, or of a shell command run in folder: the session may have been opened outside
+    the repo (e.g. in home), so that repo gets its baseline now, before the tool runs, and Stop checks it too."""
     state = load_state(event)
     turns = state.get("turns")
-    if turns is None or any(core._rel(core.full(path), t) for t in turns):
+    if turns is None or any(core._rel(core.full(folder), t) for t in turns):
         return  # no prompt seen (Stop falls back to cwd's repo), or the repo is already known
-    top = toplevel(os.path.dirname(core.full(path)))
+    top = toplevel(core.full(folder))
     base = top and baseline(top)
     if base:
         turns[top] = base
@@ -334,8 +336,11 @@ def main():
             why, msg, errors = stop_all(event, cwd)
         elif mode == "pre":
             effect, why = pre(event, root, config)
-            if writes:
-                note_repo(event, path)
+            folders = [os.path.dirname(core.full(path))] if writes else []
+            if event.get("tool_name") == "Bash":  # python -c, patch, make: writes PreToolUse cannot see
+                folders += core.bash_dirs(event.get("tool_input", {}).get("command", ""), cwd)
+            for f in folders:
+                note_repo(event, f)
         else:
             why = post(event, root, config)
     except Exception as e:  # a harness bug must not stop the agent, but must be seen

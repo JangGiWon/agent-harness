@@ -118,6 +118,9 @@ codex plugin add agent-harness@agent-harness
 
 - 셸 명령은 직접 만든 작은 파서로 읽는다. 줄바꿈·`;`·`&&`·`|`·`$( )`·백틱으로 나누고, `sudo`·`env`·`xargs`·`timeout` 같은 감싸는 명령, `git -C`·`-c`, `bash -c "..."`·`eval`의 안쪽까지 본다. heredoc 본문은 데이터로 보고 검사하지 않는다.
 - 못 잡는 것: `$VAR`나 스크립트 안에서 만든 경로, `python -c`·`node -e`·스크립트 파일이 쓰는 파일, `find -exec`·`awk` 안의 명령.
+- `python -c`·`patch`처럼 미리 못 본 쓰기는 Stop에서 다시 본다. 대상 저장소는 세션 폴더, 파일 도구나 셸이 쓴 파일의 저장소, 셸 명령이 `cd`로 들어간 저장소다. `git -C 경로`나 스크립트 안의 절대 경로로만 건드린 저장소는 보지 않는다.
+- 사용자 규칙은 셸 명령(heredoc 본문 제외)과, 감싸는 명령·git 전역 옵션을 뺀 명령(`git -c a=b push` → `git push`) 둘 다에 맞춰 본다. alias나 변수(`g=git; $g push`)로 부른 명령은 못 잡는다.
+- 셸 인자 중 비밀 파일 이름은 실제로 있는 파일일 때만 막는다. `grep -rn cert.pem src`의 검색어는 막지 않는다.
 - 셸이 쓰는 파일로 보는 것: `>`·`>>` 리디렉션, `tee`, `sed -i`·`perl -i`, `cp`·`mv`·`install`·`ln`·`rsync`의 대상, `rm`·`touch`·`truncate`, `dd of=`, `git rm`·`git mv`. 이 경로에도 보호 경로, 기억 위치, `.harness.json`, 비밀 파일, 파일 도구용 사용자 규칙이 똑같이 적용된다. `cd`는 따라간다.
 - 에이전트 자신의 설정(`~/.claude/settings*.json`, `~/.claude/plugins/`, `~/.codex/config.toml`·`hooks.json`)을 바꾸면 막지 않고 사람에게 묻는다.
 - 완료 검사·인코딩 검사·검증은 이번 응답에서 에이전트가 바꾼 파일만 본다. 기준은 메시지를 보낸 시점의 HEAD와 그때 이미 바뀌어 있던 파일이다. 응답 중에 에이전트가 커밋한 것도 포함한다. 질문에 답만 한 응답이나 사용자가 직접 고친 파일로는 돌지 않는다.

@@ -348,6 +348,17 @@ def bash_writes(command, cwd):
     return paths
 
 
+def bash_dirs(command, cwd):
+    """Folders a shell command works in: cwd and each `cd` target. Scripts there (python -c, patch, make)
+    write files bash_writes cannot see.
+    shortcut: `git -C dir` and absolute paths inside scripts are not followed; add them if Stop misses such writes."""
+    dirs = [cwd]
+    for words, _, _ in _segments(command):
+        if words[:1] == ["cd"] and len(words) > 1:
+            dirs.append(_resolve(words[1], dirs[-1]))
+    return dirs
+
+
 def _resolve(p, cwd):
     p = os.path.expandvars(os.path.expanduser(p))
     m = re.match(r"^/([a-zA-Z])(/|$)", p)
@@ -381,13 +392,23 @@ def _dangerous(seg):
     return None
 
 
-def check_command(command, config):
+def _exists(p):
+    try:
+        return os.path.exists(p)
+    except (UnicodeError, ValueError):  # cannot tell: treat it as a file
+        return True
+
+
+def check_command(command, config, cwd=None):
     """Deny dangerous commands, the project's deny_commands, and commands that touch secret files.
-    Files the command writes are checked separately (bash_writes + check_write)."""
+    Files the command writes are checked separately (bash_writes + check_write).
+    With cwd, only arguments naming an existing file count as secrets: `grep key.pem` searches for text."""
     if re.search(r"\bdrop\s+(table|database|schema)\b", _strip_heredocs(command), re.I):
         return "DROP TABLE/DATABASE destroys data. Ask the user to run it."
     deny = [d.split() for d in config.get("deny_commands", [])]
     for words, writes, reads in _segments(command):
+        if cwd and words[:1] == ["cd"] and len(words) > 1:
+            cwd = _resolve(words[1], cwd)
         if words:
             why = _dangerous(words)
             if why:
@@ -399,6 +420,10 @@ def check_command(command, config):
         for a in words[1:] + writes + reads:
             if a.startswith("-") or re.search(r"[*?\[$]", a):
                 continue
+            if cwd:
+                a = _resolve(a, cwd)  # absolute, so allow_paths like *src/etc/*/cert.pem match
+                if not _exists(a):
+                    continue
             why = check_secret(a, config)
             if why:
                 return why

@@ -50,6 +50,20 @@ class Command(unittest.TestCase):
         self.allow("cat ~/.ssh/id_rsa.pub")
         self.allow("openssl x509 -in tests/certs/ca.pem", VEIR)
 
+    def test_secret_args_need_a_file(self):
+        """With the shell's cwd only existing files count: a grep pattern or commit message is text."""
+        cert = {"allow_paths": ["*src/etc/*/cert.pem"]}
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "src/etc/x"))
+            for p in ("key.pem", "src/etc/x/cert.pem"):
+                open(os.path.join(d, p), "w").close()
+            self.assertIsNotNone(core.check_command("cat key.pem", {}, d))
+            self.assertIsNone(core.check_command('grep -rn "cert.pem" src', cert, d))
+            self.assertIsNone(core.check_command("grep -rn id_rsa .", {}, d))
+            self.assertIsNone(core.check_command("head -3 src/etc/x/cert.pem", cert, d))     # relative path, allow_paths
+            self.assertIsNone(core.check_command("cd src/etc/x && cat cert.pem", cert, d))
+            self.assertIsNotNone(core.check_command("cd src/etc/x && cat cert.pem", {}, d))  # cd is followed
+
 
 class Holes(unittest.TestCase):
     """Bypasses found in review: each must now be blocked."""
@@ -309,6 +323,17 @@ class ClaudeAdapter(unittest.TestCase):
             r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": "git reset --hard"}})
             self.assertEqual(r.returncode, 2)  # built-in guards still apply with a broken config
 
+    def test_rules_see_git_without_options(self):
+        push = {"rules": [{"name": "push", "tools": "Bash", "pattern": r"\bgit\s+(-C\s+\S+\s+)?push\b", "message": "m"}]}
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".harness.json"), "w") as f:
+                json.dump(push, f)
+            for c, code in [("git -c core.pager=cat push origin main", 2), ("git --no-pager push", 2),
+                            ("sudo git push", 2), ("git stash push", 0), ("git log --grep=push", 0),
+                            ("cat > notes.md <<'EOF'\nnever git push here\nEOF", 0)]:
+                r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": c}})
+                self.assertEqual(r.returncode, code, c)
+
     def test_internal_error_is_visible(self):
         r = subprocess.run([sys.executable, HOOK, "pre"], input=b"not json", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(r.returncode, 0)
@@ -458,6 +483,26 @@ class StopHook(unittest.TestCase):
         code, out = hook("stop")
         self.assertEqual(code, 2, out)                              # verify of the repo ran
         self.assertIn("Verify failed", out)
+
+    def test_script_write_in_repo_outside_cwd(self):
+        """Session in another folder, the agent cds into this repo and a script writes a protected file."""
+        self.write(".harness.json", json.dumps({"protected_paths": ["vendor/"]}))
+        os.makedirs(os.path.join(self.d, "vendor"))
+        self.write("vendor/v.c", "int v;\n")
+        subprocess.run(self.git + ["add", "."], check=True)
+        subprocess.run(self.git + ["commit", "-qm", "v"], check=True)
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        ev = {"cwd": home, "session_id": "t" + self.d.replace("/", "_")}
+        run = lambda mode, **kw: subprocess.run([sys.executable, HOOK, mode], input=json.dumps(dict(ev, **kw)).encode(),
+                                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        run("prompt")
+        cmd = "cd {} && python3 -c \"open('vendor/v.c','a').write('int w;')\"".format(self.d)
+        self.assertEqual(run("pre", tool_name="Bash", tool_input={"command": cmd}).returncode, 0)
+        self.write("vendor/v.c", "int v;\nint w;\n")   # what the script did
+        r = run("stop")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn(b"Protected path changed", r.stderr)
 
     def test_clean_tree_is_silent(self):
         self.assertEqual(self.stop(), (0, ""))
