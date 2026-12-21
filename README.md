@@ -16,7 +16,7 @@
 | 설정 검사 | `.harness.json`이 잘못되면 매번 사용자에게 알리고, 맞는 부분과 기본 차단은 계속 적용 | hook | |
 | 완료 검사 | 끝내려 할 때 새로 넣은 테스트 건너뛰기(`skip`, `DISABLED_`, `GTEST_SKIP` 등)·stub(`NotImplementedError`, `todo!()`)·지운 테스트 파일을 찾아 한 번 되돌려 보낸다 | Stop hook | 다음 버전 |
 | 검증 루프 | 끝내려 할 때 `.harness.json`의 `verify` 명령을 돌려 실패하면 계속 작업하게 한다(최대 3번) | Stop hook | 다음 버전 |
-| 검증 상태 표시 | 사용자에게 `verified`(검증 명령 통과)와 `unverified`(검증 명령 없음, 또는 3번 실패)를 구분해 보여 준다 | Stop hook | 다음 버전 |
+| 검증 상태 표시 | 사용자에게 `verified`(검증 명령 통과)와 `unverified`(3번 실패)를 구분해 보여 준다. `verify`가 없으면 빌드는 사람 몫으로 보고 아무것도 표시하지 않는다 | Stop hook | 다음 버전 |
 | `cross-review` 스킬 | 구현한 대화와 맥락을 공유하지 않는 리뷰어에게 리뷰받기. Claude는 내장 `code-review`(없으면 새 하위 에이전트), 다른 에이전트는 `claude -p`. 코드는 Anthropic 외에 보내지 않는다 | 스킬 | 스킬 |
 | `harness-init` 스킬 | 저장소를 훑어 첫 `.harness.json` 초안(verify, 보호 경로, 인코딩, 규칙)을 만들고, 사용자 확인 뒤 쓰고 verify를 한 번 돌린다 | 스킬 | 스킬 |
 | `templates/` | 새 프로젝트용 짧은 AGENTS.md, `.harness.json` | | |

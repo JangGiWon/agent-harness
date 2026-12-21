@@ -438,8 +438,6 @@ class StopHook(unittest.TestCase):
         self.assertIn("verified", out)
         self.assertEqual(self.stop(), (0, ""))  # unchanged since last check
 
-    def test_no_verify_is_reported_unverified(self):
+    def test_no_verify_is_silent(self):
         self.write("b.py", "y = 2\n")
-        code, out = self.stop()
-        self.assertEqual(code, 0)
-        self.assertIn("unverified", out)
+        self.assertEqual(self.stop(), (0, ""))

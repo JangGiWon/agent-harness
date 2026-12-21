@@ -275,7 +275,7 @@ def stop(event, state, top, root, config):
     if not cmd:
         check["done"] = True
         save()
-        return None, "[agent-harness] unverified: no verify command in .harness.json" + note
+        return None, ("[agent-harness]" + note) if note else None  # no verify is a choice: the user builds
     scope = config.get("verify_paths")
     if scope and not any(core.in_paths(core._rel(core.full(os.path.join(top, p)), core.full(root)) or "", scope) for p in files):
         check["done"] = True
