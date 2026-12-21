@@ -408,6 +408,18 @@ class StopHook(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("Encoding damaged", out)
 
+    def test_protected_path_changed_by_shell(self):
+        self.write(".harness.json", json.dumps({"protected_paths": ["vendor/"]}))
+        os.makedirs(os.path.join(self.d, "vendor"))
+        self.write("vendor/v.c", "int v;\n")
+        subprocess.run(self.git + ["add", "."], check=True)
+        subprocess.run(self.git + ["commit", "-qm", "v"], check=True)
+        self.hook("prompt")
+        self.write("vendor/v.c", "int v = 1;\n")   # e.g. patch or git apply, which PreToolUse cannot see
+        code, out = self.stop()
+        self.assertEqual(code, 2, out)
+        self.assertIn("vendor/v.c", out)
+
     def test_korean_file_name(self):
         self.write(".harness.json", json.dumps({"verify": "true"}))
         self.hook("prompt")

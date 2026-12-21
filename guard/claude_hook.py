@@ -269,6 +269,11 @@ def stop(event, state, top, root, config):
         save()
         return "{} (try {}/{}). {}".format(what, check["fails"], MAX_VERIFY_BLOCKS, detail), None
 
+    # PreToolUse cannot see every write (patch, git apply, scripts), so protected paths are checked again here
+    prot = [p for p in files if root and core.in_paths(core._rel(core.full(os.path.join(top, p)), core.full(root)) or "",
+                                                        config.get("protected_paths", []))]
+    if prot:
+        return fail("Protected path changed", "Restore {} (git diff shows the change): .harness.json protected_paths.".format(", ".join(prot[:5])))
     if hard:
         return fail("Encoding damaged", "; ".join(hard[:5]))
     cmd = config.get("verify")

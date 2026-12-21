@@ -97,7 +97,7 @@ codex plugin add agent-harness@agent-harness
 ```
 
 - `deny_commands`: 명령 앞부분이 같으면 막는다(`git commit`은 `git commit -m ...`도 막는다).
-- `protected_paths`: 루트 기준 경로나 glob. 에이전트의 파일 편집을 막는다.
+- `protected_paths`: 루트 기준 경로나 glob. 에이전트의 파일 편집을 막는다. 셸로 바꿔서 미리 못 막은 것(`patch`, `git apply`, 스크립트)은 Stop에서 되돌려 보낸다.
 - `keep_encoding`: 편집 후 원래 UTF-8이 아니던 파일(EUC-KR 등)이 UTF-8로 바뀌었거나 U+FFFD가 생기면 알린다.
 - `allow_paths`: 비밀 파일 패턴에 걸리지만 시험 데이터인 경로.
 - `verify`: 프로젝트 루트에서 실행할 검증 명령. 이번 응답에서 에이전트가 파일을 바꿨고, 마지막 검사 뒤로 바뀐 게 있을 때만 돈다.
