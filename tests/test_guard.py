@@ -357,10 +357,6 @@ class ClaudeAdapter(unittest.TestCase):
             self.assertEqual(self.run_hook("post", ev).returncode, 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class StopHook(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -531,3 +527,7 @@ class StopHook(unittest.TestCase):
     def test_no_verify_is_silent(self):
         self.write("b.py", "y = 2\n")
         self.assertEqual(self.stop(), (0, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
