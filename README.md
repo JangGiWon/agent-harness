@@ -18,6 +18,7 @@
 | 검증 루프 | 끝내려 할 때 `.harness.json`의 `verify` 명령을 돌려 실패하면 계속 작업하게 한다(최대 3번) | Stop hook | 다음 버전 |
 | 검증 상태 표시 | 사용자에게 `verified`(검증 명령 통과)와 `unverified`(검증 명령 없음, 또는 3번 실패)를 구분해 보여 준다 | Stop hook | 다음 버전 |
 | `cross-review` 스킬 | 구현한 대화와 맥락을 공유하지 않는 리뷰어에게 리뷰받기. Claude는 내장 `code-review`(없으면 새 하위 에이전트), 다른 에이전트는 `claude -p`. 코드는 Anthropic 외에 보내지 않는다 | 스킬 | 스킬 |
+| `harness-init` 스킬 | 저장소를 훑어 첫 `.harness.json` 초안(verify, 보호 경로, 인코딩, 규칙)을 만들고, 사용자 확인 뒤 쓰고 verify를 한 번 돌린다 | 스킬 | 스킬 |
 | `templates/` | 새 프로젝트용 짧은 AGENTS.md, `.harness.json` | | |
 
 ## 설치
@@ -57,6 +58,8 @@ codex plugin add agent-harness@agent-harness
 
 프로젝트 루트에 `.harness.json`을 둔다. `defaults.json`에 더해진다: 목록(`deny_commands`, `rules` 등)은 합쳐지고, 나머지 값은 프로젝트 쪽이 이긴다. 프로젝트가 기본 규칙을 뺄 수는 없다. 둘 다 없으면 위험 명령·비밀 파일·기억 위치만 동작한다.
 
+설정은 에이전트를 연 폴더가 아니라 다루는 파일 기준으로 찾는다(파일 도구는 그 파일, 셸 명령은 처음 쓰는 파일에서 위로 올라가며). 홈에서 열고 저장소 파일을 고쳐도 그 저장소의 규칙이 적용되고, 턴이 끝나면 에이전트가 고친 저장소마다 그 저장소의 `verify`가 돈다. 단, 셸 명령이 쓰는 파일로 알아보지 못하는 변경(스크립트가 고친 파일 등)은 연 폴더의 저장소에서만 점검된다.
+
 ```json
 {
   "deny_commands": ["git commit", "git push"],
@@ -89,7 +92,7 @@ codex plugin add agent-harness@agent-harness
 
 설정 확인: `python3 <플러그인 경로>/guard/core.py <프로젝트 폴더>` (문제가 있으면 exit 1)
 
-에이전트는 `.harness.json`을 고칠 수 없다. 사람이 고친다.
+에이전트는 `.harness.json`을 고칠 수 없다. 사람이 고친다. 예외는 그 폴더에 적용되는 설정이 아직 하나도 없을 때 처음 만드는 것뿐이다(`harness-init` 스킬). 이미 설정이 있는 저장소 안에 하위 폴더 설정을 새로 만들어 규칙을 덮는 것은 막힌다.
 
 ## 한계
 

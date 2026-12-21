@@ -22,6 +22,17 @@ def file_path(tool_input):
     return core.slash(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
 
 
+def target(event, cwd):
+    """(file the tool acts on, whether it writes it). Its project's .harness.json applies, not the one
+    around cwd: the session may be opened in home while the file is in a repo. A shell command: its first write."""
+    tool, ti = event.get("tool_name", ""), event.get("tool_input") or {}
+    if tool == "Bash":
+        w = core.bash_writes(ti.get("command", ""), cwd)
+        return (w[0], True) if w else (None, False)
+    p = file_path(ti) or (core.slash(ti.get("path") or "") if tool == "Grep" else "")
+    return (core.full(os.path.join(cwd, p)), tool in core.FILE_TOOLS) if p else (None, False)
+
+
 def pre(event, root, config):
     """Returns (effect, message): effect is 'block' or 'ask'; (None, None) allows.
     Order: built-in blocks, then asks for the agent's own config, then .harness.json rules."""
@@ -115,9 +126,11 @@ def file_hash(path):
     return h.hexdigest()
 
 
-def toplevel(event, root):
-    out = git(root or event.get("cwd") or ".", "rev-parse", "--show-toplevel")
-    return out.strip() if out else None
+def toplevel(d):
+    while d and not os.path.isdir(d) and os.path.dirname(d) != d:  # a Write into a folder not made yet
+        d = os.path.dirname(d)
+    out = git(d or ".", "rev-parse", "--show-toplevel")
+    return core.slash(out.strip()) if out else None
 
 
 def dirty(top, base):
@@ -144,15 +157,33 @@ def save_state(event, state):
         json.dump(state, f)
 
 
-def prompt(event, root):
-    """UserPromptSubmit: remember HEAD and the files the user had already changed, as the turn's baseline."""
-    top = toplevel(event, root)
-    head = top and git(top, "rev-parse", "HEAD")
-    if not head:
-        return
+def baseline(top):
+    head = git(top, "rev-parse", "HEAD")
+    return head and {"head": head.strip(), "dirty": dirty(top, "HEAD")}
+
+
+def prompt(event, cwd):
+    """UserPromptSubmit: remember HEAD and the files the user had already changed, as the turn's baseline.
+    Other repos get theirs on the agent's first write there (note_repo)."""
     state = load_state(event)
-    state["turn"] = {"head": head.strip(), "dirty": dirty(top, "HEAD")}
+    top = toplevel(cwd)
+    base = top and baseline(top)
+    state["turns"] = {top: base} if base else {}
     save_state(event, state)
+
+
+def note_repo(event, path):
+    """PreToolUse of a write: the session may have been opened outside the repo (e.g. in home),
+    so the repo of the written file gets its baseline now, before the write, and Stop checks it too."""
+    state = load_state(event)
+    turns = state.get("turns")
+    if turns is None or any(core._rel(core.full(path), t) for t in turns):
+        return  # no prompt seen (Stop falls back to cwd's repo), or the repo is already known
+    top = toplevel(os.path.dirname(core.full(path)))
+    base = top and baseline(top)
+    if base:
+        turns[top] = base
+        save_state(event, state)
 
 
 def agent_changes(top, turn):
@@ -169,22 +200,36 @@ def agent_changes(top, turn):
     return base, changed
 
 
-def stop(event, root, config):
-    """Returns (block_reason, user_message). Either may be None."""
-    top = toplevel(event, root)
-    if not top:
-        return None, None
+def stop_all(event, cwd):
+    """Stop: check every repo the agent wrote this turn, each with its own .harness.json.
+    Returns (block_reason, user_message, config errors)."""
     state = load_state(event)
-    base, changed = agent_changes(top, state.get("turn", {}))
+    here = toplevel(cwd)
+    tops = list(state["turns"]) if "turns" in state else [here]
+    why, msgs, errors = None, [], []
+    for top in filter(None, tops):
+        root, config, errs = core.find_config(cwd if top == here else top)
+        errors += errs
+        why, msg = stop(event, state, top, root, config)
+        msgs += [msg] if msg else []
+        if why:
+            break
+    return why, " | ".join(msgs) or None, list(dict.fromkeys(errors))
+
+
+def stop(event, state, top, root, config):
+    """Returns (block_reason, user_message). Either may be None."""
+    base, changed = agent_changes(top, state.get("turns", {}).get(top, {}))
     if not changed:
         return None, None  # the agent changed nothing this turn: a question, or only the user's own edits
     sig = hashlib.sha1(json.dumps([base] + sorted((p, file_hash(os.path.join(top, p))) for p in changed)).encode()).hexdigest()
-    check = state.get("check", {})
+    checks = state.setdefault("checks", {})
+    check = checks.get(top, {})
     if check.get("sig") == sig and check.get("done"):
         return None, None  # already checked this exact result
     if check.get("sig") != sig:
         check = {"sig": sig, "fails": 0, "warned": False}
-    state["check"] = check
+    checks[top] = check
 
     def save():
         save_state(event, state)
@@ -270,18 +315,22 @@ def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))  # not the locale codec (CP949 on Korean Windows)
-        root, config, errors = core.find_config(event.get("cwd") or os.getcwd())
+        cwd = event.get("cwd") or os.getcwd()
+        path, writes = target(event, cwd)
+        root, config, errors = core.find_config(path or cwd)  # a file or folder: find_config walks up from it
         msg, why, effect = None, None, "block"
         if mode == "start":
             text = config.get("session_start", "").strip()
             if text:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
         elif mode == "prompt":
-            prompt(event, root)
+            prompt(event, cwd)
         elif mode == "stop":
-            why, msg = stop(event, root, config)
+            why, msg, errors = stop_all(event, cwd)
         elif mode == "pre":
             effect, why = pre(event, root, config)
+            if writes:
+                note_repo(event, path)
         else:
             why = post(event, root, config)
     except Exception as e:  # a harness bug must not stop the agent, but must be seen

@@ -131,7 +131,11 @@ def find_config(start, defaults_path=None):
     d = os.path.abspath(start or ".")
     while True:
         p = os.path.join(d, CONFIG_NAME)
-        if os.path.isfile(p):
+        try:
+            found = os.path.isfile(p)
+        except (UnicodeError, ValueError):  # a Korean folder under a non-UTF-8 file system encoding: look higher
+            found = False
+        if found:
             proj, perr = _load(p)
             return d, _merge(cfg, proj), errors + perr
         parent = os.path.dirname(d)
@@ -412,6 +416,8 @@ def check_write(path, root, config):
                 "Write memory about the user to the Obsidian vault (obsidian-brain skill), "
                 "and project decisions to the project's docs.")
     if any(c.rsplit("/", 1)[-1] == CONFIG_NAME for c in cands):
+        if root is None and not os.path.lexists(path) and find_config(os.path.dirname(full(path)))[0] is None:
+            return None  # a project's first config (harness-init): no rules above it to get past
         return "Do not change .harness.json to get past a check. Ask the user to change it."
     if root:
         roots = {full(root), full(root, real=True)}

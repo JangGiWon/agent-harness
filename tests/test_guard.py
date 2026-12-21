@@ -146,6 +146,13 @@ class Write(unittest.TestCase):
 
     def test_config_and_protected(self):
         self.assertIsNotNone(core.check_write("/r/.harness.json", "/r", {}))
+        with tempfile.TemporaryDirectory() as d:  # harness-init: only a project's first config may be written
+            cfg = os.path.join(d, ".harness.json")
+            self.assertIsNone(core.check_write(cfg, None, {}))
+            with open(cfg, "w") as f:
+                f.write("{}")
+            self.assertIsNotNone(core.check_write(cfg, None, {}))                                  # change it
+            self.assertIsNotNone(core.check_write(os.path.join(d, "sub", ".harness.json"), None, {}))  # nested override
         self.assertIsNotNone(core.check_write("/r/ntlip7/devlib/ace/x.h", "/r", VEIR))
         self.assertIsNotNone(core.check_write("/r/tests/third_party/gtest.h", "/r", VEIR))
         self.assertIsNone(core.check_write("/r/src/main.c", "/r", VEIR))
@@ -384,6 +391,28 @@ class StopHook(unittest.TestCase):
         self.hook("prompt")
         self.write("b.py", "y = 1\n")              # this turn the agent changes something
         self.assertEqual(self.stop()[0], 2)         # verify runs (and fails)
+
+    def test_session_opened_outside_the_repo(self):
+        """Claude opened in home, editing a repo below it: that repo's .harness.json still applies."""
+        self.write(".harness.json", json.dumps({"verify": "false", "protected_paths": ["lib/"]}))
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        ev = {"cwd": home, "session_id": "t" + self.d.replace("/", "_")}
+
+        def hook(mode, **kw):
+            r = subprocess.run([sys.executable, HOOK, mode], input=json.dumps(dict(ev, **kw)).encode(),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            return r.returncode, r.stdout.decode() + r.stderr.decode()
+
+        edit = lambda p: {"tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.d, p)}}
+        self.assertEqual(hook("pre", **edit("lib/x.c"))[0], 2)     # protected_paths
+        hook("prompt")
+        self.assertEqual(hook("stop"), (0, ""))                     # home is no repo: nothing to check
+        self.assertEqual(hook("pre", **edit("b.py"))[0], 0)
+        self.write("b.py", "y = 1\n")
+        code, out = hook("stop")
+        self.assertEqual(code, 2, out)                              # verify of the repo ran
+        self.assertIn("Verify failed", out)
 
     def test_clean_tree_is_silent(self):
         self.assertEqual(self.stop(), (0, ""))
