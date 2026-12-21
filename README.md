@@ -18,7 +18,7 @@
 | 검증 루프 | 끝내려 할 때 `.harness.json`의 `verify` 명령을 돌려 실패하면 계속 작업하게 한다(최대 3번) | Stop hook | 다음 버전 |
 | 검증 상태 표시 | 사용자에게 `verified`(검증 명령 통과)와 `unverified`(3번 실패)를 구분해 보여 준다. `verify`가 없으면 빌드는 사람 몫으로 보고 아무것도 표시하지 않는다 | Stop hook | 다음 버전 |
 | `cross-review` 스킬 | 구현한 대화와 맥락을 공유하지 않는 리뷰어에게 리뷰받기. Claude는 내장 `code-review`(없으면 새 하위 에이전트), 다른 에이전트는 `claude -p`. 코드는 Anthropic 외에 보내지 않는다 | 스킬 | 스킬 |
-| `harness-init` 스킬 | 저장소를 훑어 첫 `.harness.json` 초안(verify, 보호 경로, 인코딩, 규칙)을 만들고, 사용자 확인 뒤 쓰고 verify를 한 번 돌린다 | 스킬 | 스킬 |
+| `harness-init` 스킬 | `~/.agent-harness.json`이 없으면 사용자 설정을 볼트·dotfiles에서 가져오거나 세 가지를 물어 만들고, 저장소를 훑어 첫 `.harness.json` 초안(verify, 보호 경로, 인코딩, 규칙)을 만들고, 사용자 확인 뒤 쓰고 verify를 한 번 돌린다 | 스킬 | 스킬 |
 | `templates/` | 새 프로젝트용 짧은 AGENTS.md, `.harness.json` | | |
 
 ## 설치
@@ -53,7 +53,7 @@ codex plugin add agent-harness@agent-harness
 | 층 | 파일 | 무엇을 두나 |
 |---|---|---|
 | 플러그인 | 이 저장소의 `defaults.json` | 누구에게나 맞는 것만. 지금은 비어 있다(위험 명령·비밀 파일 차단은 코드에 들어 있다) |
-| 사용자 | `~/.agent-harness.json` | 그 사람의 방침: 커밋 확인 규칙, 기억 위치, 세션 시작 지시. 다른 PC에는 이 파일 하나만 복사한다 |
+| 사용자 | `~/.agent-harness.json` | 그 사람의 방침: 커밋 확인 규칙, 기억 위치, 세션 시작 지시. 없으면 세션 시작 때 알리고, `harness-init`이 볼트·dotfiles에서 가져오거나 물어서 만든다 |
 | 프로젝트 | 저장소의 `.harness.json` | 그 저장소의 규칙, 보호 경로, 인코딩, verify |
 
 사용자 층에서 주로 쓰는 키:

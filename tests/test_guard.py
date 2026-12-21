@@ -233,6 +233,8 @@ class Defaults(unittest.TestCase):
                 _, cfg, _ = core.find_config(proj, dp)
                 self.assertEqual((cfg["deny_commands"], cfg["session_start"]), (["a", "b", "c"], "project"))
                 self.assertIsNotNone(core.check_write(up, None, {}))  # the agent cannot change the user's settings
+                os.environ["AGENT_HARNESS_USER_CONFIG"] = os.path.join(d, "new.json")
+                self.assertIsNone(core.check_write(os.path.join(d, "new.json"), None, {}))  # harness-init may create it
             finally:
                 os.environ["AGENT_HARNESS_USER_CONFIG"] = os.path.join(HERE, "no-user-config.json")
 
@@ -250,6 +252,12 @@ class Defaults(unittest.TestCase):
                                env=dict(os.environ, AGENT_HARNESS_USER_CONFIG=up))
             out = json.loads(r.stdout.decode())["hookSpecificOutput"]
             self.assertEqual((out["hookEventName"], out["additionalContext"]), ("SessionStart", "read my notes"))
+            self.assertNotIn("systemMessage", json.loads(r.stdout.decode()))
+
+    def test_missing_user_config_is_reported_at_start(self):
+        r = subprocess.run([sys.executable, HOOK, "start"], input=json.dumps({"cwd": tempfile.gettempdir()}).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertIn("/harness-init", json.loads(r.stdout.decode())["systemMessage"])
 
 
 class Completion(unittest.TestCase):

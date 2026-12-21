@@ -1,5 +1,5 @@
 {
   "name": "agent-harness",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Guards (dangerous commands, secrets, protected paths, encoding), memory routing to Obsidian, and cross-agent review"
 }

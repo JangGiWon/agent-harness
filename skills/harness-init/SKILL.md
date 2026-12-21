@@ -1,13 +1,33 @@
 ---
 name: harness-init
 description: >
-  Set up agent-harness for a repository: look at the project and write its first .harness.json
-  (verify command, protected paths, encoding, rules). Use when the user says "harness init", "하네스 설정",
-  "하네스 붙여", /harness-init, or after /init in a repository that has no .harness.json.
+  Set up agent-harness: the user's own settings (~/.agent-harness.json) on a PC that has none, and a
+  repository's first .harness.json (verify command, protected paths, encoding, rules). Use when the user says
+  "harness init", "하네스 설정", "하네스 붙여", /harness-init, after installing the plugin on a new PC, or after
+  /init in a repository that has no .harness.json.
 ---
 
-The harness lets an agent write `.harness.json` only when no config covers the folder yet. After it is written,
-only the user can change it. So get it right with the user before writing.
+The harness lets an agent write `~/.agent-harness.json` and `.harness.json` only when they do not exist yet.
+After that, only the user can change them. So get them right with the user before writing.
+
+## User settings (`~/.agent-harness.json`)
+
+Do this first, whether or not the repository already has a `.harness.json`. Skip it if the file exists.
+
+1. Ask where the user keeps these settings, if anywhere (a notes vault, a dotfiles repository, a file from
+   another PC). If they have them, read them from there and go to step 3.
+2. Otherwise ask three questions:
+   - Should the agent ask before `git commit` and `git push`? If yes, add a rule:
+     `{"name": "commit-push", "tools": "Bash", "pattern": "\\bgit\\b[^;&|\\n]*\\b(commit|push)\\b", "effect": "ask", "message": "<their commit policy>"}`
+   - Do they keep agent memory somewhere other than the agent's local memory folder? If yes,
+     `"block_local_memory": true`, and ask where.
+   - Is there something the agent should do at the start of every session (e.g. read a memory list)?
+     That text goes in `"session_start"`. Keep it short: it is added to every session.
+3. Show the draft. Write it only after the user agrees. If every answer was no, write nothing.
+4. If the settings did not come from a place every PC can reach, suggest keeping a copy there, so the next PC
+   reads it in step 1 instead of answering again.
+
+## Repository settings (`.harness.json`)
 
 1. Go to the repository root (`git rev-parse --show-toplevel`). If a `.harness.json` exists there or in any
    parent folder, stop: say where it is and that the user edits it.
@@ -32,7 +52,7 @@ only the user can change it. So get it right with the user before writing.
 4. Show the draft to the user with one line per key on why it is there, and what you did not find (no test
    command, unsure folders). Ask: write it as is, and commit it or keep it local to this PC? Wait for the answer.
 5. Write `.harness.json` at the repository root. If it stays local, add `.harness.json` to `.git/info/exclude`.
-6. If you wrote a `verify`, run it once. Report whether it passed and how long it took; if it took long enough to slow every turn, suggest leaving it
-   out. If it fails, tell the user;
-   do not change the config yourself (you can't), suggest the line to change.
+6. If you wrote a `verify`, run it once. Report whether it passed and how long it took; if it slows every turn,
+   suggest leaving it out. If it fails, tell the user; do not change the config yourself (you can't), suggest
+   the line to change.
 7. If the repository has no `AGENTS.md`, offer the short one from this plugin's `templates/AGENTS.md`.

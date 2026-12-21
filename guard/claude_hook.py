@@ -318,11 +318,11 @@ def main():
         cwd = event.get("cwd") or os.getcwd()
         path, writes = target(event, cwd)
         root, config, errors = core.find_config(path or cwd)  # a file or folder: find_config walks up from it
-        msg, why, effect = None, None, "block"
+        msg, why, effect, context = None, None, "block", None
         if mode == "start":
-            text = config.get("session_start", "").strip()
-            if text:
-                print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}))
+            context = config.get("session_start", "").strip() or None
+            if not os.path.isfile(core.user_config_path()):  # a new PC: the user's own settings are not here yet
+                msg = "[agent-harness] no {} on this PC: run /harness-init to bring in your settings".format(core.user_config_path())
         elif mode == "prompt":
             prompt(event, cwd)
         elif mode == "stop":
@@ -339,6 +339,8 @@ def main():
     if errors:  # bad config: the valid parts and built-in guards still apply
         msg = "[agent-harness] config problem, fix it: " + "; ".join(errors) + ((" | " + msg) if msg else "")
     out = {"systemMessage": msg} if msg else {}
+    if context:
+        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": context}
     if why and effect == "ask":
         out["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                      "permissionDecisionReason": "[agent-harness] " + why}
