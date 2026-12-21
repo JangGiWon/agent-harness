@@ -26,6 +26,15 @@ Do this first, whether or not the repository already has a `.harness.json`. Skip
 3. Show the draft. Write it only after the user agrees. If every answer was no, write nothing.
 4. If the settings did not come from a place every PC can reach, suggest keeping a copy there, so the next PC
    reads it in step 1 instead of answering again.
+5. Offer the same policy as Claude Code's own permission rules in `~/.claude/settings.json`. They keep working
+   when the hook is off (no Python, a hook error) and Claude Code maintains their parsing; the harness rules stay
+   for what they miss (`git -c x=y push`, `sudo git push`). Merge into `permissions`, keep what is there:
+   - commit asks: `"ask": ["Bash(git commit)", "Bash(git commit *)"]`; push blocked: `"deny": ["Bash(git push)", "Bash(git push *)"]`
+   - secrets that are never test data: `"Read(//**/.env)"`, `"Read(//**/id_rsa)"`, `"Read(//**/id_dsa)"`,
+     `"Read(//**/id_ecdsa)"`, `"Read(//**/id_ed25519)"`, `"Read(//**/.netrc)"`, `"Read(//**/.pgpass)"`, `"Read(~/.codex/auth.json)"`.
+     Not `*.pem` or `*.key`: deny beats allow, so a test certificate could not be let through.
+   - with `block_local_memory`: `"Edit(~/.claude/projects/*/memory/**)"` in `deny`.
+   Show the lines first; editing this file asks the user.
 
 ## Repository settings (`.harness.json`)
 
@@ -52,6 +61,9 @@ Do this first, whether or not the repository already has a `.harness.json`. Skip
 4. Show the draft to the user with one line per key on why it is there, and what you did not find (no test
    command, unsure folders). Ask: write it as is, and commit it or keep it local to this PC? Wait for the answer.
 5. Write `.harness.json` at the repository root. If it stays local, add `.harness.json` to `.git/info/exclude`.
+   Also offer the protected paths and the project's key files as Claude Code deny rules in
+   `.claude/settings.local.json` (not committed; add it to `.git/info/exclude` if `.gitignore` does not cover it):
+   `"Edit(<folder>/**)"` per protected path, `"Read(**/<key file>)"` per key file. They hold without the hook.
 6. If you wrote a `verify`, run it once. Report whether it passed and how long it took; if it slows every turn,
    suggest leaving it out. If it fails, tell the user; do not change the config yourself (you can't), suggest
    the line to change.

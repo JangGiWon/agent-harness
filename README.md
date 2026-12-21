@@ -116,6 +116,8 @@ codex plugin add agent-harness@agent-harness
 
 하네스는 실수를 막는 장치이지 보안 경계가 아니다. 작정하고 우회하는 것까지 막지는 않는다.
 
+Claude Code 기본 권한 규칙(`permissions`의 `ask`·`deny`)으로 되는 것은 거기에도 둔다(`harness-init`이 제안한다). 훅이 꺼져도(Python 없음, 훅 오류) 유지되고 명령 해석은 Claude Code가 맡는다. 하네스는 기본 규칙이 못 하는 것을 맡는다: 하위 명령 앞 옵션(`git -c x=y push`)·`sudo`, 예외가 필요한 비밀 파일(`allow_paths`), 결과를 보는 Stop 검사(보호 경로·인코딩·완료), 기억 위치, 세션 시작 지시, Codex.
+
 - 셸 명령은 직접 만든 작은 파서로 읽는다. 줄바꿈·`;`·`&&`·`|`·`$( )`·백틱으로 나누고, `sudo`·`env`·`xargs`·`timeout` 같은 감싸는 명령, `git -C`·`-c`, `bash -c "..."`·`eval`의 안쪽까지 본다. heredoc 본문은 데이터로 보고 검사하지 않는다.
 - 못 잡는 것: `$VAR`나 스크립트 안에서 만든 경로, `python -c`·`node -e`·스크립트 파일이 쓰는 파일, `find -exec`·`awk` 안의 명령.
 - `python -c`·`patch`처럼 미리 못 본 쓰기는 Stop에서 다시 본다. 대상 저장소는 세션 폴더, 파일 도구나 셸이 쓴 파일의 저장소, 셸 명령이 `cd`로 들어간 저장소다. `git -C 경로`나 스크립트 안의 절대 경로로만 건드린 저장소는 보지 않는다.
