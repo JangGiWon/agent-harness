@@ -1,4 +1,5 @@
 {
+  "profile": "standard",
   "deny_commands": [],
   "protected_paths": [],
   "keep_encoding": false,

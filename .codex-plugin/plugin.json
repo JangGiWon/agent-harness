@@ -1,6 +1,12 @@
 {
   "name": "agent-harness",
-  "version": "0.1.6",
-  "description": "Review skill (asks Claude for a fresh-context review). Guards for Codex come in a later version.",
-  "skills": "./skills/"
+  "version": "1.0.0",
+  "description": "Deterministic guards, verified completion and cross-model review for Claude Code and Codex",
+  "repository": "https://github.com/JangGiWon/agent-harness",
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
+  "license": "MIT",
+  "author": {
+    "name": "JangGiWon"
+  }
 }

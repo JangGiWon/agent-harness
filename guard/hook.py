@@ -1,21 +1,25 @@
-"""Claude Code hook adapter: reads the hook JSON on stdin, asks core.py, blocks with exit 2.
+"""Hook adapter for Claude Code and Codex (same hooks.json, same JSON on stdin): asks core.py, blocks with exit 2.
 
-usage: claude_hook.py pre    (PreToolUse, every tool: built-in guards, then .harness.json rules)
-       claude_hook.py post   (PostToolUse: Edit, Write, MultiEdit; encoding check)
-       claude_hook.py start  (SessionStart: add the configured session_start text to the agent's context)
-       claude_hook.py prompt (UserPromptSubmit: remember the work tree at the start of the turn)
-       claude_hook.py stop   (Stop: completion check and verify, only if the agent changed the tree this turn)
+usage: hook.py pre    (PreToolUse, every tool: built-in guards, then .harness.json rules)
+       hook.py post   (PostToolUse: Edit, Write, MultiEdit, apply_patch; encoding check)
+       hook.py start  (SessionStart: add the configured session_start text to the agent's context)
+       hook.py prompt (UserPromptSubmit: remember the work tree at the start of the turn)
+       hook.py stop   (Stop: completion check and verify, only if the agent changed the tree this turn)
 """
 import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import core  # noqa: E402
+
+CODEX = bool(os.environ.get("PLUGIN_ROOT"))  # Codex sets it for plugin hooks; Claude Code only sets CLAUDE_PLUGIN_ROOT
 
 
 def file_path(tool_input):
@@ -28,6 +32,9 @@ def target(event, cwd):
     tool, ti = event.get("tool_name", ""), event.get("tool_input") or {}
     if tool == "Bash":
         w = core.bash_writes(ti.get("command", ""), cwd)
+        return (w[0], True) if w else (None, False)
+    if tool == "apply_patch":
+        w = core.patch_files(ti.get("command", ""), cwd)
         return (w[0], True) if w else (None, False)
     p = file_path(ti) or (core.slash(ti.get("path") or "") if tool == "Grep" else "")
     return (core.full(os.path.join(cwd, p)), tool in core.FILE_TOOLS) if p else (None, False)
@@ -56,6 +63,18 @@ def pre(event, root, config):
         for p in writes:
             hit = hit or core.check_rules_file(p, config)
         return hit or (None, None)
+    if tool == "apply_patch":  # Codex edits files with it, several in one call
+        files = core.patch_files(ti.get("command", ""), cwd)
+        checks = [(core.check_write(p, *core.find_config(p)[:2]), "block") for p in files]
+        checks += [(core.check_agent_config(p), "ask") for p in files]
+        for why, effect in checks:
+            if why:
+                return effect, why
+        for p in files:
+            hit = core.check_rules_file(p, core.find_config(p)[1])
+            if hit:
+                return hit
+        return core.check_rules(tool, "\n".join(files), config) or (None, None)
     path = file_path(ti) or (core.slash(ti.get("path") or "") if tool == "Grep" else "")
     if path:
         if tool in ("Read", "Grep"):
@@ -75,7 +94,15 @@ def pre(event, root, config):
 
 
 def post(event, root, config):
-    path = file_path(event.get("tool_input", {}))
+    ti = event.get("tool_input", {})
+    if event.get("tool_name") == "apply_patch":
+        paths = core.patch_files(ti.get("command", ""), event.get("cwd") or os.getcwd())
+    else:
+        paths = [file_path(ti)]
+    return next(filter(None, (post_file(p, root, config) for p in paths)), None)
+
+
+def post_file(path, root, config):
     if not (config.get("keep_encoding") and root and path and os.path.isfile(path)):
         return None
     rel = core.slash(os.path.relpath(os.path.abspath(path), root))
@@ -155,8 +182,10 @@ def load_state(event):
 
 
 def save_state(event, state):
-    with open(state_file(event), "w", encoding="utf-8") as f:
+    tmp = "{}.{}".format(state_file(event), os.getpid())  # tool hooks run in parallel: never leave a half-written file
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         json.dump(state, f)
+    os.replace(tmp, state_file(event))
 
 
 def baseline(top):
@@ -236,6 +265,35 @@ def stop(event, state, top, root, config):
     def save():
         save_state(event, state)
 
+    def rel(p):  # folders resolved, the session may be opened through a symlink; the file itself may be a changed link
+        return core._rel(core.full(os.path.join(core.full(top, real=True), p)), core.full(root, real=True)) or ""
+
+    profile = os.environ.get("AGENT_HARNESS_PROFILE")
+    if profile not in core.PROFILES:
+        profile = config.get("profile", "standard")
+
+    def finish(msg):
+        """All checks passed. The strict profile also wants an independent review of exactly this content."""
+        review = load_review() if profile == "strict" else None
+        if profile == "strict" and not review:
+            msg = (msg or "[agent-harness]") + " | unverified: no independent review, the cross-review skill is not installed"
+        elif review:
+            rec = review.load_state(top)
+            fresh = (rec.get("sig") and git(top, "merge-base", "--is-ancestor", rec["base"], base) is not None
+                     and rec["sig"] == review.signature(top, rec["base"]))  # the review covered the agent's commits too
+            if not fresh and not check.get("asked") and rec.get("runs", {}).get(base, 0) < review.MAX_RUNS:
+                check["asked"] = True
+                save()
+                return ("Strict profile: these changes have no independent review yet. Run the cross-review skill's "
+                        "review.py on the whole change, with --base {}. If it cannot run, tell the user why.").format(base[:12]), None
+            msg = (msg or "[agent-harness]") + (
+                " | reviewed by {}: {}, {} finding(s)".format(rec["reviewer"], rec["status"], rec["findings"]) +
+                (", not shown to the reviewer: " + ", ".join(rec["not_sent"][:5]) if rec["not_sent"] else "") if fresh
+                else " | unverified: no independent review of the final changes")
+        check["done"] = True
+        save()
+        return None, msg
+
     files = sorted(changed)
     in_base = set(lines_of(git(top, "ls-tree", "-r", "--name-only", base, "--", *files))) if files else set()
     added = core.parse_added(git(top, "diff", base, "--unified=0", "--no-color", "--", *sorted(in_base)) or "") if in_base else {}
@@ -272,34 +330,59 @@ def stop(event, state, top, root, config):
         return "{} (try {}/{}). {}".format(what, check["fails"], MAX_VERIFY_BLOCKS, detail), None
 
     # PreToolUse cannot see every write (patch, git apply, scripts), so protected paths are checked again here
-    prot = [p for p in files if root and core.in_paths(core._rel(core.full(os.path.join(top, p)), core.full(root)) or "",
-                                                        config.get("protected_paths", []))]
+    prot = [p for p in files if root and core.in_paths(rel(p), config.get("protected_paths", []))]
     if prot:
         return fail("Protected path changed", "Restore {} (git diff shows the change): .harness.json protected_paths.".format(", ".join(prot[:5])))
     if hard:
         return fail("Encoding damaged", "; ".join(hard[:5]))
-    cmd = config.get("verify")
+    cmd = config.get("verify") if profile != "lightweight" else None
     if not cmd:
-        check["done"] = True
-        save()
-        return None, ("[agent-harness]" + note) if note else None  # no verify is a choice: the user builds
+        return finish("[agent-harness]" + note if note else None)  # no verify is a choice: the user builds
     scope = config.get("verify_paths")
-    if scope and not any(core.in_paths(core._rel(core.full(os.path.join(top, p)), core.full(root)) or "", scope) for p in files):
-        check["done"] = True
-        save()
-        return None, None  # nothing the build depends on changed (docs, notes)
+    if scope and not any(core.in_paths(rel(p), scope) for p in files):
+        return finish(None)  # nothing the build depends on changed (docs, notes)
+    passed = "[agent-harness] verified: `{}` passed".format(cmd) + note
+    if check.get("passed"):
+        return finish(passed)  # the same content already passed, before the review was asked for
     timeout = min(config.get("verify_timeout", 600), HOOK_TIMEOUT - 60)
     try:
-        r = subprocess.run(shell_argv(cmd), cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
-        ok, out = r.returncode == 0, r.stdout.decode("utf-8", "replace")
+        code, out = run_verify(cmd, timeout, root)
+        ok = code == 0
     except subprocess.TimeoutExpired:
         ok, out = False, "timed out after {}s".format(timeout)
     if ok:
-        check["done"] = True
-        save()
-        return None, "[agent-harness] verified: `{}` passed".format(cmd) + note
+        check["passed"] = True
+        return finish(passed)
     return fail("Verify failed: `{}`".format(cmd),
                 "Fix the cause, not the test. Last output:\n" + "\n".join(out.splitlines()[-40:]))
+
+
+def load_review():
+    """The cross-review skill's script, or None: the skill can be removed and everything else still works."""
+    sys.path.append(os.path.join(HERE, "..", "skills", "cross-review", "scripts"))
+    try:
+        import review
+        return review
+    except ImportError:
+        return None
+
+
+def run_verify(cmd, timeout, cwd):
+    """(exit code, output). On a timeout or an interrupt the whole build dies, not only its shell."""
+    p = subprocess.Popen(shell_argv(cmd), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        out = p.communicate(timeout=timeout)[0]
+    except BaseException:
+        if core.WINDOWS:
+            subprocess.call(["taskkill", "/F", "/T", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        p.wait()
+        raise
+    return p.returncode, out.decode("utf-8", "replace")
 
 
 def shell_argv(cmd):
@@ -320,6 +403,9 @@ def shell_argv(cmd):
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if os.environ.get("AGENT_HARNESS_REVIEW") and mode != "pre":
+        return  # a read-only reviewer: guards stay, no session text and no completion checks
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that run_verify also stops the verify command
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))  # not the locale codec (CP949 on Korean Windows)
         cwd = event.get("cwd") or os.getcwd()
@@ -329,7 +415,7 @@ def main():
         if mode == "start":
             context = config.get("session_start", "").strip() or None
             if not os.path.isfile(core.user_config_path()):  # a new PC: the user's own settings are not here yet
-                msg = "[agent-harness] no {} on this PC: run /harness-init to bring in your settings".format(core.user_config_path())
+                msg = "[agent-harness] no {} on this PC: run the harness-init skill to bring in your settings".format(core.user_config_path())
         elif mode == "prompt":
             prompt(event, cwd)
         elif mode == "stop":
@@ -337,6 +423,8 @@ def main():
         elif mode == "pre":
             effect, why = pre(event, root, config)
             folders = [os.path.dirname(core.full(path))] if writes else []
+            if event.get("tool_name") == "apply_patch":
+                folders = [os.path.dirname(p) for p in core.patch_files(event["tool_input"].get("command", ""), cwd)]
             if event.get("tool_name") == "Bash":  # python -c, patch, make: writes PreToolUse cannot see
                 folders += core.bash_dirs(event.get("tool_input", {}).get("command", ""), cwd)
             for f in folders:
@@ -351,6 +439,8 @@ def main():
     out = {"systemMessage": msg} if msg else {}
     if context:
         out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": context}
+    if why and effect == "ask" and CODEX:  # Codex runs the tool anyway when a hook answers "ask"
+        effect, why = "block", why + " Codex hooks cannot ask, so this is blocked: tell the user the exact command or edit to do themselves."
     if why and effect == "ask":
         out["hookSpecificOutput"] = {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                      "permissionDecisionReason": "[agent-harness] " + why}
