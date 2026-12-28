@@ -1,6 +1,6 @@
 """Agent-agnostic guard decisions. Each check returns None (allow) or a reason string (deny).
 
-Adapters (claude_hook.py, later codex) turn their agent's hook input into these calls.
+hook.py turns the hook input of Claude Code and Codex into these calls.
 Python 3.6 compatible: some machines only have it.
 """
 import fnmatch
@@ -15,6 +15,11 @@ CONFIG_NAME = ".harness.json"
 SECRET_GLOBS = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa", "id_dsa",
                 "id_ecdsa", "id_ed25519", "credentials.json", ".netrc", ".pgpass", "auth.json"]
 SECRET_OK = [".env.example", ".env.sample", ".env.template"]
+
+# Well-known credential formats in file contents. Copied in skills/cross-review/scripts/review.py; a test keeps them equal.
+SECRET_TEXT_RE = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|(?=\ndiff --git )|\Z)|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}|"
+    r"\bgithub_pat_\w{50,}|\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}|\bxox[abprs]-[\w-]{10,}|\bAIza[\w-]{35}")
 
 RM_DANGER_TARGETS = {"/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "*", ".", "./", "..", "../"}
 
@@ -61,7 +66,8 @@ def _rel(path, root):
 
 CONFIG_TYPES = {"deny_commands": list, "protected_paths": list, "keep_encoding": bool, "allow_paths": list,
                 "verify": str, "verify_timeout": int, "verify_paths": list, "rules": list, "session_start": str,
-                "block_local_memory": bool}
+                "block_local_memory": bool, "profile": str, "reviewers": list}
+PROFILES = ("lightweight", "standard", "strict")
 RULE_KEYS = {"name", "pattern", "message", "tools", "effect"}
 
 
@@ -77,6 +83,9 @@ def validate_config(cfg):
             errors.append("'{}' must be {}".format(k, CONFIG_TYPES[k].__name__))
         else:
             out[k] = v
+    if out.get("profile", "standard") not in PROFILES:
+        errors.append("profile must be one of " + ", ".join(PROFILES))
+        del out["profile"]
     rules = []
     for i, r in enumerate(out.get("rules", [])):
         where = "rules[{}]".format(i)
@@ -102,9 +111,6 @@ def validate_config(cfg):
     return out, errors
 
 
-DEFAULTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "defaults.json")
-
-
 def user_config_path():
     """The user's own settings for every project: ~/.agent-harness.json (AGENT_HARNESS_USER_CONFIG overrides)."""
     return os.environ.get("AGENT_HARNESS_USER_CONFIG") or os.path.expanduser("~/.agent-harness.json")
@@ -122,22 +128,23 @@ def _load(path):
 
 
 def _merge(base, over):
-    """Lists add up (a project cannot drop a default rule), other values from the project win."""
+    """Lists add up and true stays true (a project cannot drop the user's rules), other project values win."""
     out = dict(base)
     for k, v in over.items():
-        out[k] = (base.get(k, []) + [x for x in v if x not in base.get(k, [])]) if isinstance(v, list) else v
+        if isinstance(v, list):
+            out[k] = base.get(k, []) + [x for x in v if x not in base.get(k, [])]
+        else:
+            out[k] = (v or base.get(k, False)) if isinstance(v, bool) else v
     return out
 
 
-def find_config(start, defaults_path=None):
-    """Return (project_root, usable config, [errors]). Plugin defaults.json, then the user's
-    ~/.agent-harness.json, then a project's .harness.json, each adding to the one before.
+def find_config(start):
+    """Return (project_root, usable config, [errors]). The user's ~/.agent-harness.json,
+    then the project's .harness.json added to it.
     Without .harness.json the root is None."""
     cfg, errors = {}, []
-    for layer in (defaults_path or DEFAULTS_PATH, user_config_path()):
-        if os.path.isfile(layer):
-            c, e = _load(layer)
-            cfg, errors = _merge(cfg, c), errors + e
+    if os.path.isfile(user_config_path()):
+        cfg, errors = _load(user_config_path())
     d = os.path.abspath(start or ".")
     while True:
         p = os.path.join(d, CONFIG_NAME)
@@ -348,6 +355,12 @@ def bash_writes(command, cwd):
     return paths
 
 
+def patch_files(patch, cwd):
+    """Absolute paths a Codex apply_patch call adds, updates, deletes or moves to."""
+    return [full(os.path.join(cwd, p)) for p in
+            re.findall(r"^\s*\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", patch, re.M)]
+
+
 def bash_dirs(command, cwd):
     """Folders a shell command works in: cwd and each `cd` target. Scripts there (python -c, patch, make)
     write files bash_writes cannot see.
@@ -377,7 +390,7 @@ def _dangerous(seg):
             return "rm -r on {} would wipe a whole tree. Delete the specific paths instead.".format(bad[0])
     if cmd == "git" and args:
         sub = args[0]
-        if sub == "push" and ("--force" in args or "-f" in args or any(a.startswith("+") for a in args[1:])):
+        if sub == "push" and ("--force" in args or "f" in flags or any(a.startswith("+") for a in args[1:])):
             return "git push --force rewrites shared history. Use --force-with-lease, or ask the user."
         if sub == "reset" and "--hard" in args:
             return "git reset --hard discards uncommitted work. Use git stash, or ask the user."
@@ -415,7 +428,7 @@ def check_command(command, config, cwd=None):
                 return why
             for d in deny:
                 if words[:len(d)] == d:
-                    return "'{}' is denied (deny_commands in .harness.json or the plugin's defaults.json). Leave it to the user.".format(" ".join(d))
+                    return "'{}' is denied (deny_commands in the harness config). Leave it to the user.".format(" ".join(d))
         # shortcut: only literal file arguments are checked (not globs, $VARS or paths built at runtime)
         for a in words[1:] + writes + reads:
             if a.startswith("-") or re.search(r"[*?\[$]", a):
@@ -532,7 +545,9 @@ def completion_issues(added, deleted):
     issues = []
     for path, lines in sorted(added.items()):
         for l in lines:
-            if SKIP_RE.search(l):
+            if SECRET_TEXT_RE.search(l):  # first, so that no other message quotes the line
+                issues.append("{}: a credential is written in the file".format(path))
+            elif SKIP_RE.search(l):
                 issues.append("{}: a test is skipped or disabled: {}".format(path, l.strip()[:100]))
             elif STUB_RE.search(l):
                 issues.append("{}: a stub is left in place: {}".format(path, l.strip()[:100]))

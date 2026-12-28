@@ -5,15 +5,20 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "guard"))
+sys.path.insert(0, os.path.join(HERE, "..", "skills", "cross-review", "scripts"))
 import core  # noqa: E402
+import review  # noqa: E402
 
+for var in ("PLUGIN_ROOT", "AGENT_HARNESS_PROFILE", "AGENT_HARNESS_REVIEW"):  # the tests may run inside an agent
+    os.environ.pop(var, None)
 os.environ["AGENT_HARNESS_USER_CONFIG"] = os.path.join(HERE, "no-user-config.json")  # tests never read ~/.agent-harness.json
 
-HOOK = os.path.join(HERE, "..", "guard", "claude_hook.py")
+HOOK = os.path.join(HERE, "..", "guard", "hook.py")
 VEIR = {"deny_commands": ["git commit", "git push"], "protected_paths": ["ntlip7/devlib/", "tests/third_party"],
         "keep_encoding": True, "allow_paths": ["tests/certs/*.pem"]}
 
@@ -27,7 +32,7 @@ class Command(unittest.TestCase):
 
     def test_dangerous(self):
         for c in ["rm -rf /", "rm -fr ~", "sudo rm -r -f .", "cd x && rm -rf *", "git push --force origin main",
-                  "git push -f", "git reset --hard HEAD~1", "git clean -fd", "git checkout -- .",
+                  "git push -f", "git push -uf origin x", "git reset --hard HEAD~1", "git clean -fd", "git checkout -- .",
                   "echo 'drop table imei;' | isql", "dd if=/dev/zero of=/dev/sda", "mkfs.ext4 /dev/sdb"]:
             self.deny(c)
 
@@ -213,48 +218,35 @@ class Rules(unittest.TestCase):
         self.assertNotIn("verify", cfg)
 
 
-class Defaults(unittest.TestCase):
-    def test_defaults_apply_everywhere_and_merge(self):
+class UserConfig(unittest.TestCase):
+    def test_project_adds_to_user_config(self):
         with tempfile.TemporaryDirectory() as d:
-            dp = os.path.join(d, "defaults.json")
-            with open(dp, "w") as f:
-                json.dump({"deny_commands": ["git commit"], "verify": "make"}, f)
-            proj = os.path.join(d, "p")
-            os.makedirs(proj)
-            root, cfg, errs = core.find_config(os.path.join(d, "elsewhere"), dp)
-            self.assertEqual((root, cfg["deny_commands"], errs), (None, ["git commit"], []))
-            with open(os.path.join(proj, ".harness.json"), "w") as f:
-                json.dump({"deny_commands": ["git commit", "git push"], "verify": "true"}, f)
-            root, cfg, errs = core.find_config(proj, dp)
-            self.assertEqual(cfg["deny_commands"], ["git commit", "git push"])
-            self.assertEqual(cfg["verify"], "true")
-
-    def test_user_layer_between_defaults_and_project(self):
-        with tempfile.TemporaryDirectory() as d:
-            dp, up = os.path.join(d, "defaults.json"), os.path.join(d, "user.json")
-            with open(dp, "w") as f:
-                json.dump({"deny_commands": ["a"]}, f)
+            up, proj = os.path.join(d, "user.json"), os.path.join(d, "p")
             with open(up, "w") as f:
-                json.dump({"deny_commands": ["b"], "session_start": "user", "block_local_memory": True}, f)
-            proj = os.path.join(d, "p")
+                json.dump({"deny_commands": ["b"], "session_start": "user", "block_local_memory": True, "verify": "make"}, f)
             os.makedirs(proj)
             with open(os.path.join(proj, ".harness.json"), "w") as f:
-                json.dump({"deny_commands": ["c"], "session_start": "project"}, f)
+                json.dump({"deny_commands": ["b", "c"], "session_start": "project", "block_local_memory": False}, f)
             os.environ["AGENT_HARNESS_USER_CONFIG"] = up
             try:
-                _, cfg, errs = core.find_config(d, dp)
-                self.assertEqual((cfg["deny_commands"], cfg["session_start"], errs), (["a", "b"], "user", []))
-                _, cfg, _ = core.find_config(proj, dp)
-                self.assertEqual((cfg["deny_commands"], cfg["session_start"]), (["a", "b", "c"], "project"))
+                root, cfg, errs = core.find_config(d)
+                self.assertEqual((root, cfg["deny_commands"], cfg["session_start"], errs), (None, ["b"], "user", []))
+                _, cfg, _ = core.find_config(proj)
+                self.assertEqual((cfg["deny_commands"], cfg["session_start"], cfg["verify"]), (["b", "c"], "project", "make"))
+                self.assertTrue(cfg["block_local_memory"])  # a repository cannot switch off the user's guard
                 self.assertIsNotNone(core.check_write(up, None, {}))  # the agent cannot change the user's settings
                 os.environ["AGENT_HARNESS_USER_CONFIG"] = os.path.join(d, "new.json")
                 self.assertIsNone(core.check_write(os.path.join(d, "new.json"), None, {}))  # harness-init may create it
             finally:
                 os.environ["AGENT_HARNESS_USER_CONFIG"] = os.path.join(HERE, "no-user-config.json")
 
-    def test_shipped_defaults_are_empty(self):
-        # personal policy (commit rules, memory location, session text) belongs in ~/.agent-harness.json
+    def test_nothing_is_configured_by_default(self):
         self.assertEqual(core.find_config(tempfile.gettempdir())[1], {})
+
+    def test_bad_profile(self):
+        self.assertEqual(core.validate_config({"profile": "strict"}), ({"profile": "strict"}, []))
+        cfg, errors = core.validate_config({"profile": "paranoid"})
+        self.assertEqual((cfg, len(errors)), ({}, 1))
 
     def test_session_start_text_from_user_config(self):
         with tempfile.TemporaryDirectory() as d:
@@ -271,7 +263,7 @@ class Defaults(unittest.TestCase):
     def test_missing_user_config_is_reported_at_start(self):
         r = subprocess.run([sys.executable, HOOK, "start"], input=json.dumps({"cwd": tempfile.gettempdir()}).encode(),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.assertIn("/harness-init", json.loads(r.stdout.decode())["systemMessage"])
+        self.assertIn("harness-init", json.loads(r.stdout.decode())["systemMessage"])
 
 
 class Completion(unittest.TestCase):
@@ -281,6 +273,12 @@ class Completion(unittest.TestCase):
         issues = core.completion_issues(added, ["tests/old_test.py", "src/gone.c"])
         self.assertEqual(len(issues), 4, issues)
         self.assertEqual(core.completion_issues({"a.c": ["skip(x);", "it.skipped = 1;"]}, []), [])
+
+    def test_credential_is_reported_without_its_value(self):
+        key = "AKIA" + "A" * 16
+        issues = core.completion_issues({"a.py": ["KEY = '{}'".format(key)]}, [])
+        self.assertEqual(len(issues), 1)
+        self.assertNotIn(key, issues[0])
 
     def test_parse_added(self):
         diff = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n"
@@ -334,6 +332,30 @@ class ClaudeAdapter(unittest.TestCase):
                 r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": c}})
                 self.assertEqual(r.returncode, code, c)
 
+    def test_codex_apply_patch(self):
+        """Codex edits files with apply_patch: the file guards and Edit/Write rules see every file in the patch."""
+        cfg = dict(VEIR, rules=RULES["rules"])
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".harness.json"), "w") as f:
+                json.dump(cfg, f)
+            for head, code in [("Update File: src/a.c", 0), ("Add File: ntlip7/devlib/x.h", 2), ("Delete File: .harness.json", 2),
+                               ("Update File: a.c\n*** Move to: tests/third_party/a.c", 2), ("Add File: .env", 2),
+                               ("Update File: Makefile.eir", 2), ("Update File: a.c\n*** Update File: ntlip7/devlib/x.h", 2)]:
+                patch = "*** Begin Patch\n*** {}\n@@\n-a\n+b\n*** End Patch".format(head)
+                r = self.run_hook("pre", {"cwd": d, "tool_name": "apply_patch", "tool_input": {"command": patch}})
+                self.assertEqual(r.returncode, code, head)
+
+    def test_codex_ask_becomes_block(self):
+        """Codex runs the tool anyway when a hook answers ask."""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".harness.json"), "w") as f:
+                json.dump(RULES, f)
+            r = subprocess.run([sys.executable, HOOK, "pre"], env=dict(os.environ, PLUGIN_ROOT="/x"),
+                               input=json.dumps({"cwd": d, "tool_name": "Bash", "tool_input": {"command": "isql"}}).encode(),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual((r.returncode, r.stdout), (2, b""))
+            self.assertIn(b"direct DB", r.stderr)
+
     def test_internal_error_is_visible(self):
         r = subprocess.run([sys.executable, HOOK, "pre"], input=b"not json", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(r.returncode, 0)
@@ -377,8 +399,8 @@ class StopHook(unittest.TestCase):
         with open(os.path.join(self.d, name), "w") as f:
             f.write(text)
 
-    def hook(self, mode):
-        r = subprocess.run([sys.executable, HOOK, mode], input=json.dumps({"cwd": self.d, "session_id": "t" + self.d.replace("/", "_")}).encode(),
+    def hook(self, mode, cwd=None, **env):
+        r = subprocess.run([sys.executable, HOOK, mode], env=dict(os.environ, **env), input=json.dumps({"cwd": cwd or self.d, "session_id": "t" + self.d.replace("/", "_")}).encode(),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return r.returncode, r.stdout.decode() + r.stderr.decode()
 
@@ -499,6 +521,123 @@ class StopHook(unittest.TestCase):
         r = run("stop")
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn(b"Protected path changed", r.stderr)
+
+    def test_session_opened_through_a_symlink(self):
+        self.write(".harness.json", json.dumps({"protected_paths": ["a.py"]}))
+        link = self.d + "_link"
+        os.symlink(self.d, link)
+        self.addCleanup(os.remove, link)
+        self.hook("prompt", link)
+        self.write("a.py", "x = 2\n")
+        code, out = self.hook("stop", link)
+        self.assertEqual(code, 2, out)
+        self.assertIn("Protected path changed", out)
+
+    def test_verify_timeout_kills_the_whole_build(self):
+        self.write(".harness.json", json.dumps({"verify": "(sleep 2; touch survived) & wait", "verify_timeout": 1}))
+        code, out = self.stop()
+        self.assertEqual(code, 2, out)
+        self.assertIn("timed out", out)
+        time.sleep(1.5)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "survived")))
+
+    def test_lightweight_skips_verify_but_not_guards(self):
+        self.write(".harness.json", json.dumps({"verify": "false", "profile": "lightweight", "protected_paths": ["a.py"]}))
+        self.hook("prompt")
+        self.write("b.py", "y = 1\n")
+        self.assertEqual(self.stop(), (0, ""))
+        self.assertEqual(self.hook("stop", AGENT_HARNESS_PROFILE="standard")[0], 0)  # this content was already settled
+        self.write("a.py", "x = 2\n")
+        self.assertEqual(self.stop()[0], 2)
+
+    def test_strict_asks_for_a_review_once(self):
+        self.write(".harness.json", json.dumps({"verify": "echo x >> {}.log".format(self.d), "profile": "strict"}))
+        self.addCleanup(lambda: os.remove(self.d + ".log"))
+        self.write("b.py", "y = 1\n")
+        code, out = self.stop()
+        self.assertEqual(code, 2, out)
+        self.assertIn("independent review", out)
+        code, out = self.stop()
+        self.assertEqual(code, 0, out)
+        self.assertIn("verified: `echo", out)
+        self.assertIn("unverified: no independent review", out)
+        with open(self.d + ".log") as f:
+            self.assertEqual(len(f.readlines()), 1)  # the same content is not built twice
+        self.write("b.py", "y = 2\n")
+        head = subprocess.check_output(self.git + ["rev-parse", "HEAD"]).decode().strip()
+        review.save_state(self.d, {"base": head, "runs": {head: 1}, "not_sent": ["i18n.key"], "started": time.time(), "sig": review.signature(self.d, head),
+                                   "reviewer": "codex", "status": "approved", "findings": 0})
+        code, out = self.stop()
+        self.assertEqual(code, 0, out)
+        self.assertIn("reviewed by codex: approved", out)
+        self.assertIn("not shown to the reviewer: i18n.key", out)
+        self.write("b.py", "y = 3\n")  # changed after the review
+        self.assertEqual(self.stop()[0], 2)
+
+    def test_strict_review_must_cover_the_agents_commits(self):
+        self.write(".harness.json", json.dumps({"profile": "strict", "verify": "true", "verify_paths": ["src/"]}))
+        self.hook("prompt")
+        self.write("db.sql", "drop index i;\n")
+        subprocess.run(self.git + ["add", "db.sql"], check=True)
+        subprocess.run(self.git + ["commit", "-qm", "agent"], check=True)
+        self.write("a.py", "x = 2\n")
+        head = subprocess.check_output(self.git + ["rev-parse", "HEAD"]).decode().strip()
+        rec = {"base": head, "runs": {head: 1}, "not_sent": [], "started": time.time(), "sig": review.signature(self.d, head),
+               "reviewer": "codex", "status": "approved", "findings": 0}
+        review.save_state(self.d, rec)                   # only the last, uncommitted line was reviewed
+        code, out = self.stop()                          # and nothing under verify_paths changed
+        self.assertEqual(code, 2, out)
+        base = subprocess.check_output(self.git + ["rev-parse", "HEAD~1"]).decode().strip()
+        self.assertIn("--base " + base[:12], out)
+        review.save_state(self.d, dict(rec, base=base, sig=review.signature(self.d, base)))
+        self.assertIn("reviewed by codex", self.stop()[1])
+
+    def test_protected_symlink_changed_by_shell(self):
+        self.write(".harness.json", json.dumps({"protected_paths": ["vendor/"]}))
+        os.makedirs(os.path.join(self.d, "vendor"))
+        os.symlink("a", os.path.join(self.d, "vendor/l"))
+        subprocess.run(self.git + ["add", "."], check=True)
+        subprocess.run(self.git + ["commit", "-qm", "v"], check=True)
+        self.hook("prompt")
+        os.remove(os.path.join(self.d, "vendor/l"))
+        os.symlink("/etc/hostname", os.path.join(self.d, "vendor/l"))
+        self.assertIn("Protected path changed", self.stop()[1])
+
+    def test_interrupt_stops_verify(self):
+        self.write(".harness.json", json.dumps({"verify": "touch started; sleep 1; touch survived"}))
+        p = subprocess.Popen([sys.executable, HOOK, "stop"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p.stdin.write(json.dumps({"cwd": self.d, "session_id": "t" + self.d.replace("/", "_")}).encode())
+        p.stdin.close()
+        while not os.path.exists(os.path.join(self.d, "started")):
+            time.sleep(0.02)
+        p.terminate()
+        p.wait()
+        p.stdout.close()
+        p.stderr.close()
+        time.sleep(1.2)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "survived")))
+
+    def test_guards_work_without_the_review_skill(self):
+        plugin = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, plugin)
+        shutil.copytree(os.path.join(HERE, "..", "guard"), os.path.join(plugin, "guard"))
+        self.write(".harness.json", json.dumps({"profile": "strict", "verify": "true"}))
+        self.write("b.py", "y = 1\n")
+
+        def hook(mode, **kw):
+            r = subprocess.run([sys.executable, os.path.join(plugin, "guard", "hook.py"), mode], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, input=json.dumps(dict(kw, cwd=self.d, session_id="t" + self.d.replace("/", "_"))).encode())
+            return r.returncode, (r.stdout + r.stderr).decode()
+
+        self.assertEqual(hook("pre", tool_name="Bash", tool_input={"command": "git reset --hard"})[0], 2)
+        code, out = hook("stop")
+        self.assertEqual(code, 0, out)
+        self.assertIn("verified: `true` passed", out)
+        self.assertIn("cross-review skill is not installed", out)
+
+    def test_reviewer_process_gets_no_stop_checks(self):
+        self.write(".harness.json", json.dumps({"verify": "false"}))
+        self.assertEqual(self.hook("stop", AGENT_HARNESS_REVIEW="1"), (0, ""))
 
     def test_clean_tree_is_silent(self):
         self.assertEqual(self.stop(), (0, ""))

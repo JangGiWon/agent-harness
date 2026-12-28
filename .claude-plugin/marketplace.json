@@ -1,5 +1,5 @@
 {
   "name": "agent-harness",
   "owner": { "name": "JangGiWon" },
-  "plugins": [{ "name": "agent-harness", "source": "./", "description": "Guards, memory routing and cross-agent review for coding agents" }]
+  "plugins": [{ "name": "agent-harness", "source": "./", "description": "Deterministic guards, verified completion and cross-model review for Claude Code and Codex" }]
 }

@@ -16,17 +16,19 @@ Do this first, whether or not the repository already has a `.harness.json`. Skip
 
 1. Ask where the user keeps these settings, if anywhere (a notes vault, a dotfiles repository, a file from
    another PC). If they have them, read them from there and go to step 3.
-2. Otherwise ask three questions:
+2. Otherwise ask four questions:
    - Should the agent ask before `git commit` and `git push`? If yes, add a rule:
      `{"name": "commit-push", "tools": "Bash", "pattern": "\\bgit\\b[^;&|\\n]*\\b(commit|push)\\b", "effect": "ask", "message": "<their commit policy>"}`
    - Do they keep agent memory somewhere other than the agent's local memory folder? If yes,
      `"block_local_memory": true`, and ask where.
    - Is there something the agent should do at the start of every session (e.g. read a memory list)?
      That text goes in `"session_start"`. Keep it short: it is added to every session.
+   - May another vendor's agent review their code? A cross review sends the diff and the files it reads to that
+     provider. List the ones they accept: `"reviewers": ["codex", "claude"]`. Without it, each review needs their approval.
 3. Show the draft. Write it only after the user agrees. If every answer was no, write nothing.
 4. If the settings did not come from a place every PC can reach, suggest keeping a copy there, so the next PC
    reads it in step 1 instead of answering again.
-5. Offer the same policy as Claude Code's own permission rules in `~/.claude/settings.json`. They keep working
+5. Claude Code only: offer the same policy as Claude Code's own permission rules in `~/.claude/settings.json`. They keep working
    when the hook is off (no Python, a hook error) and Claude Code maintains their parsing; the harness rules stay
    for what they miss (`git -c x=y push`, `sudo git push`). Merge into `permissions`, keep what is there:
    - commit asks: `"ask": ["Bash(git commit)", "Bash(git commit *)"]`; push blocked: `"deny": ["Bash(git push)", "Bash(git push *)"]`
@@ -54,6 +56,8 @@ Do this first, whether or not the repository already has a `.harness.json`. Skip
    - `verify_timeout`: seconds, at most 840. `verify_paths`: the folders the build depends on (e.g. `["src/", "tests/"]`).
    - `protected_paths`: vendored, third-party and generated code, and folders the docs say not to touch.
    - `keep_encoding`: `true` if step 2 found non-UTF-8 source files.
+   - `profile`: leave out for `standard`. `strict` when a mistake here is costly (money, auth, data migration): it also
+     asks for a cross review before finishing. `lightweight` when `verify` should not run.
    - `rules`: only for "do not do X" items found in the docs, one rule each:
      `{"name": "...", "tools": "Edit|Write|MultiEdit" or "Bash", "pattern": "<regex>", "message": "<what to do instead>"}`.
      Add `"effect": "ask"` when the user should confirm rather than be blocked.
@@ -61,7 +65,7 @@ Do this first, whether or not the repository already has a `.harness.json`. Skip
 4. Show the draft to the user with one line per key on why it is there, and what you did not find (no test
    command, unsure folders). Ask: write it as is, and commit it or keep it local to this PC? Wait for the answer.
 5. Write `.harness.json` at the repository root. If it stays local, add `.harness.json` to `.git/info/exclude`.
-   Also offer the protected paths and the project's key files as Claude Code deny rules in
+   In Claude Code, also offer the protected paths and the project's key files as Claude Code deny rules in
    `.claude/settings.local.json` (not committed; add it to `.git/info/exclude` if `.gitignore` does not cover it):
    `"Edit(<folder>/**)"` per protected path, `"Read(**/<key file>)"` per key file. They hold without the hook.
 6. If you wrote a `verify`, run it once. Report whether it passed and how long it took; if it slows every turn,
