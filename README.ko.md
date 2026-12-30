@@ -13,6 +13,7 @@
 | 검증 | 에이전트가 파일을 바꿨으면 빌드·테스트 명령을 돌린다. 실패하면 최대 3번 되돌려 보내고, 그 뒤에는 `unverified`로 알린다 |
 | `cross-review` 스킬 | 다른 에이전트가 읽기 전용으로 변경을 리뷰하고 구조화된 결과를 준다 |
 | `harness-init` 스킬 | 사용자와 함께 설정 초안을 만든다 |
+| `harness-memory` 스킬 | 기본 꺼짐. 이전 세션의 교훈을 두 에이전트가 함께 쓴다 |
 
 ## 철학
 
@@ -96,6 +97,47 @@ python3 skills/cross-review/scripts/review.py --reviewer claude --requirements "
 - 이름이 비밀 파일인 것은 diff에서 빼고, 잘 알려진 인증 정보 형식은 가린다. 둘 다 결과에 표시한다. Claude 리뷰어는 비밀 파일 읽기도 막힌다. Codex 리뷰어는 읽기 전용 샌드박스가 허용하는 파일을 모두 읽을 수 있다. 사용자의 `config.toml` 없이 돌기 때문에 MCP 서버와 기본 모델 설정이 빠진다. 모델은 `--model`로 고른다.
 - Codex에서는 이 명령에 네트워크가 필요해서 Codex가 승인을 묻는다. 자동 승인 모드(`--approve-for-me`)는 코드 전송을 명시적으로 허락하지 않으면 거부한다.
 
+## 경험 메모리
+
+기본은 꺼져 있다. 켜면 Claude Code가 오늘 푼 문제가 다음 주 Codex에게 도움이 되고, 반대도 마찬가지다.
+
+```json
+{"learning": {"enabled": true}}
+```
+
+`~/.agent-harness.json`이나 프로젝트의 `.harness.json`에 넣는다. **켜면 한 에이전트로 적은 경험이, 다른 에이전트에서 회상될 때 그쪽 모델 제공사에도 전송된다.** 그 밖에는 디스크를 벗어나지 않는다.
+
+1. **기록.** 작업하던 에이전트가 `harness-memory` 스킬로 짧은 교훈(문제, 원인, 해결)을 적는다. 언제 적을지는 세션 시작 때 한 줄로 알려 준다: 원인을 찾는 데 공이 든 실패, 사용자가 바로잡은 잘못된 판단. 이를 위해 모델을 따로 부르거나 턴을 더 돌리지 않는다.
+2. **검증.** 교훈은 `UNVERIFIED`로 시작한다. 턴이 끝날 때 `verify`가 통과하면 훅이 그 턴에 적은 교훈을 검증됨으로 바꾼다. 에이전트가 스스로 바꿀 수는 없다. `verify` 명령이 없으면 `--user-said`(사용자가 확인함)로만 표시가 풀린다.
+3. **회상.** 사용자의 요청이나 실패한 `verify`의 출력을 평범한 코드로 경험과 맞춰 본다. 파일명·함수명·오류 코드가 하나 겹치거나, "빌드", "오류" 같은 일반적인 말을 빼고 두 단어(`verify` 출력은 세 단어) 이상 겹쳐야 한다. 최대 3개, 세션마다 한 번씩만 넣는다. 맞는 것이 없으면 아무것도 넣지 않는다.
+4. **보고.** 에이전트가 경험이 통했는지 알린다. 통한 것보다 실패한 횟수가 많으면 더는 보여 주지 않는다. `files`에 적힌 파일이 바뀐 경험에는 `RECHECK`가 붙는다.
+
+"이거 기억해", "빌드에 대해 뭘 기억해?", "12번 잊어", "기억 정리해"처럼 에이전트에게 말하거나, 저장소 안에서 직접 실행한다.
+
+```bash
+python3 skills/harness-memory/scripts/memory.py list      # 그 밖에: search TEXT, used, stats, curate, list archived
+python3 skills/harness-memory/scripts/memory.py pin 12    # 그 밖에: unpin, archive, restore, delete, worked, failed, edit
+```
+
+| `learning` 키 | 기본값 | 뜻 |
+|---|---|---|
+| `enabled` | `false` | 아래 전부 |
+| `auto_capture` | `true` | 세션 시작 때 기록하라고 알려 주는 한 줄 |
+| `auto_recall` | `true` | 세션 시작 때 고정한 경험을, 요청과 실패한 `verify` 출력에 관련 경험을 넣는다 |
+| `max_recall` | `3` | 요청마다 넣는 개수, 최대 5 |
+| `context_budget` | `1000` | 요청마다 쓰는 추정 토큰, 최대 1500 |
+
+- **위치.** 프로젝트마다 `~/.agent-harness/memory/`의 SQLite 파일 하나(`AGENT_HARNESS_MEMORY`로 변경). 본인만 읽을 수 있다. 프로젝트는 경로가 아니라 origin URL로 구분하므로 clone, worktree, 컨테이너에서 ID가 같다. ID는 `.git/agent-harness-project`에 둔다. 컨테이너에서는 이 폴더를 마운트해야 컨테이너와 함께 사라지지 않는다. Windows와 Linux에서 동시에 쓰지 않는다. 그 경계에서는 파일 잠금을 믿을 수 없다.
+- **프로젝트끼리는 서로의 경험을 보지 못한다.** 사용자가 요청할 때만 `--global`로 모든 프로젝트용으로 저장한다.
+- **관리.** 같은 교훈은 다시 저장하지 않고 횟수만 센다. 180일 동안 쓰지 않은 경험과 1,000개를 넘는 경험은 보관되고 `restore`로 되살린다. 고정한 경험은 남는다. 보관된 것도 1,000개를 넘으면 오래된 것부터 지운다.
+- **스킬.** 세 세션에서 통한 경험은 에이전트가 스킬로 만들자고 제안하고 초안을 보여 줄 수 있다. 승인 없이 스킬을 쓰지 않는다.
+- **저장하지 않는 것:** 프롬프트, 대화, 로그, diff. 인증 정보, 접속 문자열, 이메일, 전화번호, 주민등록번호, 규칙을 피하라는 지시로 보이는 글은 거부한다. 알려진 형식만 알아본다.
+- **Claude Code는 경험을 적을 때마다 승인을 묻는다.** 명령을 허용하면 묻지 않으며, `harness-init`이 규칙을 제안한다.
+- **Codex 샌드박스**에서는 이 폴더에 쓸 수 없어서, 경험을 임시 폴더에 두면 Stop 훅이 저장한다.
+- **끄기:** `learning`을 지운다. **제거:** `skills/harness-memory/`와 `~/.agent-harness/memory/`를 지운다. 나머지는 그대로 동작한다.
+
+자동으로 하지 않는 것: 에이전트가 턴 안에서 직접 돌린 빌드의 실패와 성공 감지(Codex 훅은 종료 코드를 주지 않아 에이전트의 판단에 맡긴다), 비슷한 경험의 통합(`curate`가 보여 주고 사용자가 정한다).
+
 ## 설정
 
 키가 같은 JSON 파일 두 개다. 목록은 합쳐지고, `true`는 `true`로 남고, 나머지 값은 프로젝트가 이긴다.
@@ -134,6 +176,7 @@ python3 skills/cross-review/scripts/review.py --reviewer claude --requirements "
 | `profile`, `reviewers` | 위 설명 참고 |
 | `session_start` | 세션이 시작될 때 에이전트 맥락에 넣을 글. 짧게 쓴다 |
 | `block_local_memory` | Claude Code의 로컬 기억 폴더 쓰기를 막는다. 기억을 다른 곳에 모으는 사람용 |
+| `learning` | 경험 메모리 참고 |
 
 에이전트를 연 폴더가 아니라 바꾸는 파일이 속한 프로젝트의 설정이 적용된다. 에이전트는 첫 설정을 만들 수는 있지만 고칠 수는 없다. 설정 확인: `python3 guard/core.py <프로젝트 폴더>`
 
@@ -189,7 +232,7 @@ Agensi처럼 스킬만 배포하는 곳(2026년 12월 확인)은 훅을 설치�
 python3 -m unittest discover -s tests   # 가짜 에이전트 사용, 모델 호출 없음
 ```
 
-규칙을 추가하면 막혀야 하는 예와 통과해야 하는 예를 같이 넣는다. 판단은 `guard/core.py`, 에이전트와의 연결은 `guard/hook.py`, 리뷰 실행은 `skills/cross-review/scripts/review.py`가 맡는다.
+규칙을 추가하면 막혀야 하는 예와 통과해야 하는 예를 같이 넣는다. 판단은 `guard/core.py`, 에이전트와의 연결은 `guard/hook.py`, 리뷰 실행은 `skills/cross-review/scripts/review.py`, 교훈 보관은 `skills/harness-memory/scripts/memory.py`가 맡는다.
 
 ## 라이선스
 

@@ -30,4 +30,6 @@ If `AGENT_HARNESS_REVIEW` is set you are the reviewer: review the change yoursel
 4. Check each finding against the code. Fix the real ones. Reject the others with a reason; another model's opinion is
    not a reason to change code.
 5. After fixes beyond a line or two, review once more. Then stop: report what is still disputed to the user.
+   If agent-harness `learning` is on and a confirmed finding shows a mistake that could recur, record it with the
+   `harness-memory` skill.
 6. Report: who reviewed, findings fixed, findings rejected and why, and `not_checked`, `not_sent` and `redacted`.
