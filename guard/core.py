@@ -66,7 +66,8 @@ def _rel(path, root):
 
 CONFIG_TYPES = {"deny_commands": list, "protected_paths": list, "keep_encoding": bool, "allow_paths": list,
                 "verify": str, "verify_timeout": int, "verify_paths": list, "rules": list, "session_start": str,
-                "block_local_memory": bool, "profile": str, "reviewers": list}
+                "block_local_memory": bool, "profile": str, "reviewers": list, "learning": dict}
+LEARNING_TYPES = {"enabled": bool, "auto_capture": bool, "auto_recall": bool, "max_recall": int, "context_budget": int}
 PROFILES = ("lightweight", "standard", "strict")
 RULE_KEYS = {"name", "pattern", "message", "tools", "effect"}
 
@@ -86,6 +87,10 @@ def validate_config(cfg):
     if out.get("profile", "standard") not in PROFILES:
         errors.append("profile must be one of " + ", ".join(PROFILES))
         del out["profile"]
+    if "learning" in out:
+        bad = [k for k, v in out["learning"].items() if type(v) is not LEARNING_TYPES.get(k)]
+        errors += ["learning: unknown key or wrong type: '{}'".format(k) for k in bad]
+        out["learning"] = {k: v for k, v in out["learning"].items() if k not in bad}
     rules = []
     for i, r in enumerate(out.get("rules", [])):
         where = "rules[{}]".format(i)
@@ -133,6 +138,8 @@ def _merge(base, over):
     for k, v in over.items():
         if isinstance(v, list):
             out[k] = base.get(k, []) + [x for x in v if x not in base.get(k, [])]
+        elif isinstance(v, dict):
+            out[k] = dict(base.get(k, {}), **v)
         else:
             out[k] = (v or base.get(k, False)) if isinstance(v, bool) else v
     return out

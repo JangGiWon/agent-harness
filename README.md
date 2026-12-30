@@ -13,6 +13,7 @@ A small harness for coding agents. Claude Code and Codex get the same guards, th
 | Verify | Runs your build/test command when the agent changed files. A failure sends it back, at most 3 times, and is then reported as `unverified` |
 | `cross-review` skill | The other agent reviews the change, read-only, and returns structured findings |
 | `harness-init` skill | Drafts the settings with you |
+| `harness-memory` skill | Off by default. Lessons from earlier sessions, shared by both agents |
 
 ## Philosophy
 
@@ -96,6 +97,47 @@ python3 skills/cross-review/scripts/review.py --reviewer claude --requirements "
 - Secret-named files are left out of the diff and known credential formats are redacted; both are reported. The Claude reviewer is also denied secret-named files. The Codex reviewer can read any file its read-only sandbox allows. It runs without your `config.toml`, so without your MCP servers and default model; pass `--model` to choose one.
 - In Codex, the command needs network access, so Codex asks you to approve it. Its automatic approval mode (`--approve-for-me`) refuses unless you explicitly authorized sending the code.
 
+## Experience memory
+
+Off by default. When it is on, a problem Claude Code solved today can help Codex next week, and the other way round.
+
+```json
+{"learning": {"enabled": true}}
+```
+
+Put it in `~/.agent-harness.json` or in a project's `.harness.json`. **Turning it on means that a note written with one agent is also sent to the other agent's model provider** when it is recalled there. Notes stay on your disk otherwise.
+
+1. **Record.** The working agent writes a short lesson (problem, cause, solution) with the `harness-memory` skill. A session starts with one line telling it when: a failure that took real diagnosis, or your correction of a wrong assumption. No model is called for this, and no extra turn is forced.
+2. **Verify.** A lesson starts as `UNVERIFIED`. When your `verify` passes at the end of the turn, the hook marks the lessons recorded in that turn. The agent cannot do this itself. Without a `verify` command, only `--user-said` (you confirmed it) lifts the label.
+3. **Recall.** Your prompt, or the output of a failed `verify`, is matched with the notes by plain code. A match needs a shared file name, function or error code, or at least two words (three for `verify` output), not counting general ones like "build" or "error". At most 3 notes are added, each once per session. No match adds nothing.
+4. **Report.** The agent reports whether a note worked. Notes that failed more often than they worked are no longer shown. A note whose `files` changed is shown with `RECHECK`.
+
+Ask the agent in your own words ("remember this for the project", "what do you remember about the build", "forget number 12", "tidy the memory"), or run it yourself inside the repository:
+
+```bash
+python3 skills/harness-memory/scripts/memory.py list      # also: search TEXT, used, stats, curate, list archived
+python3 skills/harness-memory/scripts/memory.py pin 12    # also: unpin, archive, restore, delete, worked, failed, edit
+```
+
+| `learning` key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Everything below |
+| `auto_capture` | `true` | The line at session start that asks the agent to record |
+| `auto_recall` | `true` | Add pinned notes at session start and related notes to prompts and failed `verify` output |
+| `max_recall` | `3` | Notes per prompt, at most 5 |
+| `context_budget` | `1000` | Estimated tokens per prompt, at most 1500 |
+
+- **Where.** One SQLite file per project in `~/.agent-harness/memory/` (`AGENT_HARNESS_MEMORY` overrides), readable only by you. The project is identified by its origin URL, not its path, so clones, worktrees and containers get the same ID; it is kept in `.git/agent-harness-project`. In a container, mount that folder or it is lost with the container. Do not write to it from Windows and Linux at the same time: file locks are unreliable across that boundary.
+- **Projects do not see each other's notes.** `--global` stores one for all projects, when you ask for it.
+- **Upkeep.** Repeated lessons are counted, not stored twice. Notes unused for 180 days, and those above 1,000, are archived; `restore` brings them back. Pinned notes stay. The oldest archived notes are deleted above 1,000.
+- **Skills.** After a note worked in 3 sessions the agent may suggest a skill and show a draft. It writes no skill without your approval.
+- **Not stored:** prompts, conversations, logs, diffs. Text that looks like a credential, connection string, e-mail address, phone or ID number, or an instruction to get around rules is refused. This recognizes known patterns only.
+- **Claude Code asks before each note** unless you allow the command; `harness-init` offers the rule.
+- **Codex's sandbox** cannot write there, so the note waits in the temporary folder and the Stop hook stores it.
+- **Turn off:** remove `learning`. **Remove:** delete `skills/harness-memory/` and `~/.agent-harness/memory/`; the rest works without them.
+
+Not done automatically: noticing a build the agent ran and fixed by itself (Codex hooks do not report exit codes, so this relies on the agent), and merging similar notes (`curate` lists them, you decide).
+
 ## Settings
 
 Two JSON files with the same keys. Lists add up, a `true` stays `true`, and other project values win over yours.
@@ -134,6 +176,7 @@ Two JSON files with the same keys. Lists add up, a `true` stays `true`, and othe
 | `profile`, `reviewers` | See above |
 | `session_start` | Text added to the agent's context when a session starts. Keep it short |
 | `block_local_memory` | Block writes to Claude Code's local memory folder, for people who keep memory elsewhere |
+| `learning` | See Experience memory |
 
 The settings that apply are those of the file being changed, not of the folder the agent was opened in. An agent can create a first config but never change one. Check a config with `python3 guard/core.py <project folder>`.
 
@@ -189,7 +232,7 @@ A marketplace that distributes only skills, such as Agensi (checked December 202
 python3 -m unittest discover -s tests   # fake agents, no model calls
 ```
 
-Add both a blocked and an allowed example for every new rule. `guard/core.py` decides, `guard/hook.py` talks to the agents, `skills/cross-review/scripts/review.py` runs reviews.
+Add both a blocked and an allowed example for every new rule. `guard/core.py` decides, `guard/hook.py` talks to the agents, `skills/cross-review/scripts/review.py` runs reviews, `skills/harness-memory/scripts/memory.py` keeps the lessons.
 
 ## License
 
