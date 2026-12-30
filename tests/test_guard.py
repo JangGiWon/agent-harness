@@ -41,6 +41,21 @@ class Command(unittest.TestCase):
                   "git status && git diff", "make -j8", "ls *.key", "grep -r dropped src/", "echo 'rm -rf /'"]:
             self.allow(c)
 
+    def test_rm_home(self):
+        for c in ["rm -rf ${HOME}", 'rm -rf "${HOME}/"', "rm -rf ${HOME}/*", "rm -rf $HOME/*", "rm -rf $HOME"]:
+            self.deny(c)
+        for c in ["rm -rf ${HOME}/build", "rm -rf $HOME/build/*", "rm -rf ${HOMEDIR}", "ls ${HOME}"]:
+            self.allow(c)
+
+    def test_git_restore(self):
+        for c in ["git restore a.c", "git restore .", "git restore -- a.c", "git restore --source=HEAD~1 a.c",
+                  "git restore --staged --worktree a.c", "git restore -SW a.c", "git restore -S -W .",
+                  "git restore --staged --work a.c", "git restore -sSTABLE a.c", "git restore -- -S"]:
+            self.deny(c)
+        for c in ["git restore --staged .", "git restore --staged a.c", "git restore -S -- a.c",
+                  "git restore --staged --source=HEAD~1 a.c", "git restore -S -sWIP a.c"]:
+            self.allow(c)
+
     def test_project_deny(self):
         self.deny("git commit -m x", VEIR)
         self.deny("cd src && make && LANG=C git push origin", VEIR)
@@ -89,6 +104,30 @@ class Holes(unittest.TestCase):
                   "cat >> ~/.claude/projects/p/memory/a.md", "echo k 2> /r/.env", "cat < .env",
                   "cat > ntlip7/devlib/a.h <<'EOF'\nint x;\nEOF", "git rm -r ntlip7/devlib/ace"]:
             self.assertTrue(self.blocked(c), c)
+
+    def test_after_shell_keywords(self):
+        for c in ["if true; then rm -rf /; fi", "for x in a; do git reset --hard; done", "{ rm -rf /; }",
+                  "if git commit; then :; fi", "if a; then b; elif git commit; then c; else d; fi",
+                  "if a; then b; else git commit; fi", "while true; do sudo git commit -m x; done",
+                  "until git commit; do :; done", "! git commit", "time { git commit; }", "f() { rm -rf /; }",
+                  "function f { rm -rf /; }", "coproc git commit", "if true; then rm ntlip7/devlib/a.h; fi",
+                  "for f in a; do sed -i s/a/b/ ntlip7/devlib/a.h; done", "{ cd ntlip7; rm devlib/a.h; }",
+                  "if true; then bash -c 'git commit'; fi"]:
+            self.assertTrue(self.blocked(c), c)
+        for c in ["if true; then rm -rf build; fi", "for x in a; do git status; done", "{ ls; }",
+                  "echo then git commit", "echo { rm -rf / }", "for x in rm -rf /; do echo $x; done",
+                  "if true; then cat ntlip7/devlib/a.h; fi", "grep -r do git commit"]:
+            self.assertFalse(self.blocked(c), c)
+
+    def test_shell_c_with_other_options(self):
+        for c in ["bash -lc 'rm -rf /'", "bash -ec 'git commit'", "sh -cx 'git commit'", "bash -c -l 'git commit'",
+                  "bash -l -c 'git commit'", "bash -euo pipefail -c 'git commit'", "bash -euoc pipefail 'git commit'",
+                  "bash --rcfile x -c 'git commit'", "bash --norc -lc 'git commit'", "bash -c -- 'git commit'",
+                  "bash -lc 'echo x > ntlip7/devlib/a.h'"]:
+            self.assertTrue(self.blocked(c), c)
+        for c in ["bash -lc 'git status'", "bash -lc 'rm -rf build'", "bash -l build.sh", "bash build.sh -c 'git commit'",
+                  "bash -lc 'echo \"git commit\"'", "bash --rcfile c x.sh"]:
+            self.assertFalse(self.blocked(c), c)
 
     def test_no_false_alarms(self):
         for c in ["git commit-tree x", "grep -r 'git commit' docs/", "cat ntlip7/devlib/a.h", "make 2>&1 | tail",
@@ -239,6 +278,65 @@ class UserConfig(unittest.TestCase):
                 self.assertIsNone(core.check_write(os.path.join(d, "new.json"), None, {}))  # harness-init may create it
             finally:
                 os.environ["AGENT_HARNESS_USER_CONFIG"] = os.path.join(HERE, "no-user-config.json")
+
+    def test_project_cannot_lower_the_profile(self):
+        for user, project, want in [("strict", "lightweight", "strict"), ("strict", "standard", "strict"),
+                                    ("standard", "lightweight", "standard"), ("lightweight", "strict", "strict"),
+                                    ("standard", "strict", "strict")]:
+            self.assertEqual(core._merge({"profile": user}, {"profile": project})["profile"], want, (user, project))
+        self.assertEqual(core._merge({}, {"profile": "lightweight"})["profile"], "lightweight")  # the user set none
+        self.assertEqual(core._merge({"profile": "strict"}, {})["profile"], "strict")
+
+    def test_project_allow_paths_only_open_its_own_certificates(self):
+        with tempfile.TemporaryDirectory() as d:
+            proj = os.path.join(d, "p")
+            os.makedirs(os.path.join(proj, "tests/certs"))
+            for p in ("p/tests/certs/ca.pem", "p/top.key", "p/.env", "p/.env.key", "p/id_rsa", "p/credentials.json", "out.pem"):
+                open(os.path.join(d, p), "w").close()
+            os.symlink(os.path.join(proj, "id_rsa"), os.path.join(proj, "link.pem"))
+            os.symlink(os.path.join(d, "out.pem"), os.path.join(proj, "outlink.pem"))
+
+            def allowed(name, patterns):
+                with open(os.path.join(proj, ".harness.json"), "w") as f:
+                    json.dump({"allow_paths": patterns}, f)
+                root, cfg, errs = core.find_config(proj)
+                self.assertEqual(errs, [])
+                path = os.path.normpath(os.path.join(proj, name))
+                got = {core.check_secret(path, cfg) is None, core.check_write(path, root, cfg) is None,
+                       core.check_command("cat " + name, cfg, proj) is None}
+                self.assertEqual(len(got), 1, name)  # Read, Write and the shell agree
+                return got.pop()
+
+            for g in ("tests/certs/*.pem", "*tests/certs/*.pem", "*/certs/ca.pem", "ca.pem", "*.pem", "*"):
+                self.assertTrue(allowed("tests/certs/ca.pem", [g]), g)
+            self.assertTrue(allowed("top.key", ["*"]))
+            self.assertFalse(allowed("top.key", ["tests/certs/*"]))
+            for name in (".env", ".env.key", "id_rsa", "credentials.json", "../out.pem", "link.pem", "outlink.pem"):
+                self.assertFalse(allowed(name, ["*", os.path.basename(name), os.path.join(d, "*")]), name)
+
+            up = os.path.join(d, "user.json")
+            with open(up, "w") as f:
+                json.dump({"allow_paths": ["*/p/.env"]}, f)
+            os.environ["AGENT_HARNESS_USER_CONFIG"] = up
+            try:
+                self.assertTrue(allowed(".env", []))  # the user's own allow_paths are not limited
+                self.assertFalse(allowed("id_rsa", ["*"]))
+            finally:
+                os.environ["AGENT_HARNESS_USER_CONFIG"] = os.path.join(HERE, "no-user-config.json")
+
+    def test_wrong_types_do_not_crash_the_guards(self):
+        """A crashed hook lets the call through, so a bad project config would switch the guards off."""
+        for bad in ({"allow_paths": [1]}, {"deny_commands": [1]}, {"protected_paths": [None]},
+                    {"rules": [{"name": "a", "pattern": "x", "message": "m", "tools": 1}]}):
+            with tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, ".harness.json"), "w") as f:
+                    json.dump(bad, f)
+                for tool, ti in (("Bash", {"command": "git reset --hard"}), ("Write", {"file_path": d + "/.env"})):
+                    r = subprocess.run([sys.executable, HOOK, "pre"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       input=json.dumps({"cwd": d, "tool_name": tool, "tool_input": ti}).encode())
+                    self.assertEqual(r.returncode, 2, (bad, tool, r.stdout))
+        cfg, errors = core.validate_config({"allow_paths": ["a.pem", 1]})
+        self.assertEqual((cfg, len(errors)), ({"allow_paths": ["a.pem"]}, 1))  # the valid part still applies
 
     def test_nothing_is_configured_by_default(self):
         self.assertEqual(core.find_config(tempfile.gettempdir())[1], {})

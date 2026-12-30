@@ -67,7 +67,8 @@ Do this first, whether or not the repository already has a `.harness.json`. Skip
    - `rules`: only for "do not do X" items found in the docs, one rule each:
      `{"name": "...", "tools": "Edit|Write|MultiEdit" or "Bash", "pattern": "<regex>", "message": "<what to do instead>"}`.
      Add `"effect": "ask"` when the user should confirm rather than be blocked.
-   - `deny_commands`: only commands the docs forbid. `allow_paths`: test keys or certificates that look like secrets.
+   - `deny_commands`: only commands the docs forbid. `allow_paths`: test keys or certificates that look like secrets
+     (`*.pem`, `*.key`, `*.p12`, `*.pfx` inside the project; other files only work in `~/.agent-harness.json`).
 4. Show the draft to the user with one line per key on why it is there, and what you did not find (no test
    command, unsure folders). Ask: write it as is, and commit it or keep it local to this PC? Wait for the answer.
 5. Write `.harness.json` at the repository root. If it stays local, add `.harness.json` to `.git/info/exclude`.
