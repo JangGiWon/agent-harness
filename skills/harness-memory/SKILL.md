@@ -8,7 +8,8 @@ description: >
 ---
 
 `M` below is `python3 <this folder>/scripts/memory.py` (`python` or `py` on Windows). Run it inside the repository.
-`add` and `edit` work only when the user has set `"learning": {"enabled": true}`; if it is off, say so and stop.
+Learning is on when the session started with an `[agent-harness memory]` line. Do not judge by `.harness.json`: it is usually
+set in the user's own `~/.agent-harness.json`. If unsure, run `add`: it says so when learning is off; then tell the user and stop.
 
 ## Record
 
