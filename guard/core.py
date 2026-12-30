@@ -14,6 +14,7 @@ CONFIG_NAME = ".harness.json"
 # Paths whose basename matches are treated as secrets unless allow_paths says otherwise.
 SECRET_GLOBS = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa", "id_dsa",
                 "id_ecdsa", "id_ed25519", "credentials.json", ".netrc", ".pgpass", "auth.json"]
+PROJECT_ALLOW_GLOBS = {"*.pem", "*.key", "*.p12", "*.pfx"}  # all that a project's own allow_paths can open
 SECRET_OK = [".env.example", ".env.sample", ".env.template"]
 
 # Well-known credential formats in file contents. Copied in skills/cross-review/scripts/review.py; a test keeps them equal.
@@ -21,7 +22,7 @@ SECRET_TEXT_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|(?=\ndiff --git )|\Z)|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}|"
     r"\bgithub_pat_\w{50,}|\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}|\bxox[abprs]-[\w-]{10,}|\bAIza[\w-]{35}")
 
-RM_DANGER_TARGETS = {"/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "*", ".", "./", "..", "../"}
+RM_DANGER_TARGETS = {"/", "/*", "~", "~/", "~/*", "$HOME", "$HOME/", "$HOME/*", "*", ".", "./", "..", "../"}
 
 MEMORY_RE = re.compile(r"/\.claude/projects/[^/]+/memory/")
 
@@ -68,7 +69,7 @@ CONFIG_TYPES = {"deny_commands": list, "protected_paths": list, "keep_encoding":
                 "verify": str, "verify_timeout": int, "verify_paths": list, "rules": list, "session_start": str,
                 "block_local_memory": bool, "profile": str, "reviewers": list, "learning": dict}
 LEARNING_TYPES = {"enabled": bool, "auto_capture": bool, "auto_recall": bool, "max_recall": int, "context_budget": int}
-PROFILES = ("lightweight", "standard", "strict")
+PROFILES = ("lightweight", "standard", "strict")  # from loose to strict
 RULE_KEYS = {"name", "pattern", "message", "tools", "effect"}
 
 
@@ -84,6 +85,10 @@ def validate_config(cfg):
             errors.append("'{}' must be {}".format(k, CONFIG_TYPES[k].__name__))
         else:
             out[k] = v
+    for k in ("deny_commands", "protected_paths", "allow_paths", "verify_paths", "reviewers"):
+        if not all(isinstance(x, str) for x in out.get(k, [])):  # would crash a check, and a crashed hook allows
+            errors.append("'{}' must contain only strings".format(k))
+            out[k] = [x for x in out[k] if isinstance(x, str)]
     if out.get("profile", "standard") not in PROFILES:
         errors.append("profile must be one of " + ", ".join(PROFILES))
         del out["profile"]
@@ -109,7 +114,7 @@ def validate_config(cfg):
             continue
         try:
             rules.append(dict(r, _pat=re.compile(r["pattern"]), _tools=re.compile(r.get("tools", ".*"))))
-        except re.error as e:
+        except (re.error, TypeError) as e:
             errors.append("{}: bad regex: {}".format(where, e))
     if "rules" in out:
         out["rules"] = rules
@@ -133,13 +138,16 @@ def _load(path):
 
 
 def _merge(base, over):
-    """Lists add up and true stays true (a project cannot drop the user's rules), other project values win."""
+    """Lists add up, true stays true and the stricter profile stays (a project cannot drop the user's rules),
+    other project values win."""
     out = dict(base)
     for k, v in over.items():
         if isinstance(v, list):
             out[k] = base.get(k, []) + [x for x in v if x not in base.get(k, [])]
         elif isinstance(v, dict):
             out[k] = dict(base.get(k, {}), **v)
+        elif k == "profile":
+            out[k] = max(v, base.get(k, v), key=PROFILES.index)
         else:
             out[k] = (v or base.get(k, False)) if isinstance(v, bool) else v
     return out
@@ -147,7 +155,8 @@ def _merge(base, over):
 
 def find_config(start):
     """Return (project_root, usable config, [errors]). The user's ~/.agent-harness.json,
-    then the project's .harness.json added to it.
+    then the project's .harness.json added to it. The project's allow_paths stay apart, as
+    "_project_allow": (root, patterns), because they open less than the user's (see check_secret).
     Without .harness.json the root is None."""
     cfg, errors = {}, []
     if os.path.isfile(user_config_path()):
@@ -161,7 +170,11 @@ def find_config(start):
             found = False
         if found:
             proj, perr = _load(p)
-            return d, _merge(cfg, proj), errors + perr
+            allow = proj.pop("allow_paths", [])
+            cfg = _merge(cfg, proj)
+            if allow:
+                cfg["_project_allow"] = (d, allow)
+            return d, cfg, errors + perr
         parent = os.path.dirname(d)
         if parent == d:
             return None, cfg, errors
@@ -177,6 +190,8 @@ def check_rules(tool, subject, config):
     return None
 
 
+# Words a command can follow directly: `then rm x` runs rm.
+KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 WRAPPERS = {"sudo", "doas", "env", "nohup", "time", "nice", "timeout", "command", "exec", "builtin",
             "xargs", "stdbuf", "ionice", "unbuffer", "chronic"}
@@ -258,9 +273,12 @@ def _tokens(command):
 
 
 def _unwrap(words):
-    """Drop VAR=value, wrappers (sudo, env, xargs, ...) and git's global options, so rules see the real command."""
+    """Drop shell keywords, VAR=value, wrappers (sudo, env, xargs, ...) and git's global options, so rules see the real command."""
     while words:
-        if re.match(r"^[A-Za-z_]\w*=", words[0]):
+        if words[0] == "function":  # function NAME { command
+            words = words[2:]
+            continue
+        if words[0] in KEYWORDS or re.match(r"^[A-Za-z_]\w*=", words[0]):
             words = words[1:]
             continue
         w = os.path.basename(words[0])
@@ -301,6 +319,21 @@ def _segments(command, depth=0):
     return out
 
 
+def _shell_c(args):
+    """The command string of `bash -c`, also with other options around it (-lc, -c -l, -euo pipefail -c), or None."""
+    found, i = False, 0
+    while i < len(args) and args[i][:1] in ("-", "+"):
+        a, i = args[i], i + 1
+        if a in ("-", "--"):
+            break
+        if a.startswith("--"):
+            i += a in ("--rcfile", "--init-file")  # these take a value
+        else:
+            found = found or (a[0] == "-" and "c" in a)
+            i += "o" in a.lower()  # -o NAME, -O NAME
+    return args[i] if found and i < len(args) else None
+
+
 def _simple(toks, depth):
     words, writes, reads, i = [], [], [], 0
     while i < len(toks):
@@ -318,9 +351,8 @@ def _simple(toks, depth):
         i += 2 if target is not None else 1
     words = _unwrap(words)
     inner = None
-    if words and words[0] in SHELLS and "-c" in words[1:]:
-        j = words.index("-c")
-        inner = words[j + 1] if j + 1 < len(words) else ""
+    if words and words[0] in SHELLS:
+        inner = _shell_c(words[1:])
     elif words and words[0] == "eval":
         inner = " ".join(words[1:])
     if inner is not None and depth < 3:
@@ -387,12 +419,20 @@ def _resolve(p, cwd):
     return slash(os.path.normpath(os.path.join(cwd, p)))
 
 
+def _restores_files(args):
+    """git restore changes the working tree unless only --staged (-S) is given."""
+    opts = args[:args.index("--")] if "--" in args else args
+    short = "".join(a[1:].split("s")[0] for a in opts if re.match(r"-[^-]", a))  # -sTREE: the rest is a value
+    staged = "S" in short or "--staged" in opts
+    return not staged or "W" in short or any(a.startswith("--w") for a in opts)  # git takes --work for --worktree
+
+
 def _dangerous(seg):
     cmd, args = seg[0], seg[1:]
     flags = "".join(a.lstrip("-") for a in args if a.startswith("-") and not a.startswith("--"))
     long_flags = [a for a in args if a.startswith("--")]
     if cmd == "rm" and ("r" in flags.lower() or "--recursive" in long_flags):
-        bad = [a for a in args if a in RM_DANGER_TARGETS]
+        bad = [a for a in args if a.replace("${HOME}", "$HOME") in RM_DANGER_TARGETS]
         if bad:
             return "rm -r on {} would wipe a whole tree. Delete the specific paths instead.".format(bad[0])
     if cmd == "git" and args:
@@ -403,8 +443,10 @@ def _dangerous(seg):
             return "git reset --hard discards uncommitted work. Use git stash, or ask the user."
         if sub == "clean" and "f" in flags:
             return "git clean -f deletes untracked files for good. List them with git clean -n and ask the user."
-        if sub in ("checkout", "restore") and ("--" in args[1:] or "." in args[1:]):
-            return "git {} discards uncommitted changes. Ask the user first.".format(sub)
+        if sub == "checkout" and ("--" in args[1:] or "." in args[1:]):
+            return "git checkout discards uncommitted changes. Ask the user first."
+        if sub == "restore" and _restores_files(args[1:]):
+            return "git restore discards uncommitted changes (--staged alone only unstages). Ask the user first."
     if cmd in ("mkfs", "fdisk") or cmd.startswith("mkfs."):
         return "{} formats disks. Not allowed from an agent.".format(cmd)
     if cmd == "dd" and any(a.startswith("of=/dev/") for a in args):
@@ -450,17 +492,39 @@ def check_command(command, config, cwd=None):
     return None
 
 
+def _secret_globs(path):
+    """The SECRET_GLOBS that match the file name."""
+    return {g for g in SECRET_GLOBS if fnmatch.fnmatch(path.rsplit("/", 1)[-1], g)}
+
+
+def _project_allows(path, config):
+    """A project's allow_paths open only certificate and key files inside that project, also behind a symlink."""
+    root, patterns = config.get("_project_allow", (None, []))
+    if not patterns:
+        return False
+    for real in (True, False):
+        p = full(path, real)
+        rel = _rel(p, full(root, real))
+        if rel is None or not _secret_globs(p) <= PROJECT_ALLOW_GLOBS:
+            return False
+    return any(in_paths(rel, [g]) or fnmatch.fnmatch(p, slash(g)) or fnmatch.fnmatch(p.rsplit("/", 1)[-1], g)
+               for g in patterns)
+
+
 def check_secret(path, config):
     path = slash(path)
     base = path.rstrip("/").rsplit("/", 1)[-1]
     if not base or base in SECRET_OK:
         return None
-    if not any(fnmatch.fnmatch(base, g) for g in SECRET_GLOBS):
+    if not _secret_globs(path.rstrip("/")):
         return None
     if any(fnmatch.fnmatch(path, slash(g)) or fnmatch.fnmatch(base, g) for g in config.get("allow_paths", [])):
         return None
+    if _project_allows(path, config):
+        return None
     return ("{} looks like a secret (key, token or credentials). Do not read or change it; "
-            "ask the user, or add it to allow_paths in .harness.json if it is test data.").format(path)
+            "ask the user. If it is test data, the user can add it to allow_paths: in .harness.json for a certificate "
+            "or key (*.pem, *.key, *.p12, *.pfx) inside the project, in ~/.agent-harness.json for anything else.").format(path)
 
 
 def check_write(path, root, config):

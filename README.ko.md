@@ -6,7 +6,7 @@
 
 | 구성 | 하는 일 |
 |---|---|
-| 명령 가드 | `rm -rf /`, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout -- .`, `DROP TABLE` 등을 막고 대안을 알려 준다 |
+| 명령 가드 | `rm -rf /`, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout -- .`, `git restore <파일>`, `DROP TABLE` 등을 막고 대안을 알려 준다 |
 | 비밀 파일 가드 | `.env`, `*.pem`, `*.key`, `id_rsa` 등의 읽기·쓰기·명령 인자를 막는다 |
 | 프로젝트 규칙 | 보호 경로, 금지 명령, 막거나 묻는 정규식 규칙, 인코딩(EUC-KR 등) 유지 |
 | 완료 검사 | 턴이 끝날 때 새로 건너뛴 테스트, stub, 지운 테스트, 파일에 적힌 인증 정보를 찾아 한 번 되돌려 보낸다 |
@@ -140,7 +140,7 @@ python3 skills/harness-memory/scripts/memory.py pin 12    # 그 밖에: unpin, a
 
 ## 설정
 
-키가 같은 JSON 파일 두 개다. 목록은 합쳐지고, `true`는 `true`로 남고, 나머지 값은 프로젝트가 이긴다.
+키가 같은 JSON 파일 두 개다. 목록은 합쳐지고, `true`는 `true`로 남고, `profile`은 더 엄격한 쪽이 적용되어 프로젝트가 내 설정을 낮출 수 없다. 프로젝트의 `allow_paths`는 그 프로젝트 안의 `*.pem`, `*.key`, `*.p12`, `*.pfx`만 허용한다. `.env`, `id_rsa` 등 나머지는 내 설정에서만 허용할 수 있다. 나머지 값은 프로젝트가 이긴다.
 
 | 파일 | 용도 |
 |---|---|
@@ -170,7 +170,7 @@ python3 skills/harness-memory/scripts/memory.py pin 12    # 그 밖에: unpin, a
 | `verify_paths` | 이 경로나 glob이 바뀌었을 때만 `verify`를 돌린다 |
 | `protected_paths` | 에이전트가 바꾸면 안 되는 경로나 glob |
 | `deny_commands` | 막을 명령의 앞부분. 예: `"git push"` |
-| `allow_paths` | 비밀 파일처럼 보이는 시험 데이터 |
+| `allow_paths` | 비밀 파일처럼 보이는 시험 데이터. `.harness.json`에서는 프로젝트 안의 인증서와 키만 |
 | `keep_encoding` | UTF-8이 아니던 파일이 UTF-8로 바뀌거나 글자가 깨지면 알린다 |
 | `rules` | 처음 맞는 것 하나가 적용된다. `tools`: 도구 이름 전체에 맞출 정규식. `pattern`: 명령, 파일 경로, 입력 JSON에서 찾는다. `effect`: `block`(기본) 또는 `ask` |
 | `profile`, `reviewers` | 위 설명 참고 |
@@ -190,8 +190,8 @@ python3 skills/harness-memory/scripts/memory.py pin 12    # 그 밖에: unpin, a
 
 실수를 막는 장치이지 보안 경계가 아니다. 작정하고 우회하는 에이전트는 막지 못한다. 에이전트 자체의 샌드박스와 권한 설정은 켜 둔다.
 
-- **프로젝트의 `.harness.json`은 코드다.** `verify`가 내 셸에서 돈다. 믿지 못하는 저장소에서 에이전트를 쓰기 전에 Makefile처럼 읽어 본다.
-- 셸 명령은 작은 파서로 읽는다. `sudo`, `env`, `bash -c`, `git -C` 등은 따라간다. 변수로 만든 경로나 `python -c`, `find -exec`, 스크립트가 하는 일은 보지 못한다. 그렇게 바뀐 보호 경로는 턴이 끝날 때 잡는다.
+- **프로젝트의 `.harness.json`은 코드다.** `verify`가 내 셸에서 돈다. 믿지 못하는 저장소에서 에이전트를 쓰기 전에 Makefile처럼 읽어 본다. 프로젝트 안에 진짜 `*.pem`, `*.key`가 있으면 프로젝트의 `allow_paths`로 열릴 수 있다.
+- 셸 명령은 작은 파서로 읽는다. `sudo`, `env`, `bash -c`(`bash -lc` 포함), `git -C`, 셸 키워드(`if ...; then`, `do`, `{`) 등은 따라간다. 변수로 만든 경로나 `python -c`, `find -exec`, 스크립트가 하는 일은 보지 못한다. 그렇게 바뀐 보호 경로는 턴이 끝날 때 잡는다.
 - 턴 끝 검사는 세션의 저장소와, 에이전트가 파일을 쓰거나 `cd`로 들어간 저장소를 본다. 에이전트가 일하는 동안 사용자가 고친 것은 에이전트 변경으로 본다.
 - 파일 내용에서는 잘 알려진 인증 정보 형식만 알아본다. UTF-8이 아닌 글자는 리뷰어에게 깨진 글자로 보인다.
 - 훅이 죽거나 Python이 없으면 도구 호출은 통과되고 메시지가 보인다.

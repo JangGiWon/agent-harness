@@ -6,7 +6,7 @@ A small harness for coding agents. Claude Code and Codex get the same guards, th
 
 | Part | What it does |
 |---|---|
-| Command guard | Blocks `rm -rf /`, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout -- .`, `DROP TABLE` and similar, and names the alternative |
+| Command guard | Blocks `rm -rf /`, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout -- .`, `git restore <file>`, `DROP TABLE` and similar, and names the alternative |
 | Secret guard | Blocks reading, writing or passing `.env`, `*.pem`, `*.key`, `id_rsa` and similar files |
 | Project rules | Protected paths, denied commands, regex rules that block or ask, legacy encodings (EUC-KR etc.) kept |
 | Completion check | At the end of a turn, sends the agent back once for newly skipped tests, stubs, deleted tests and credentials written in files |
@@ -140,7 +140,7 @@ Not done automatically: noticing a build the agent ran and fixed by itself (Code
 
 ## Settings
 
-Two JSON files with the same keys. Lists add up, a `true` stays `true`, and other project values win over yours.
+Two JSON files with the same keys. Lists add up, a `true` stays `true`, and the stricter `profile` applies, so a project cannot lower yours. A project's `allow_paths` open only `*.pem`, `*.key`, `*.p12` and `*.pfx` files inside that project; anything else, such as `.env` or `id_rsa`, needs yours. Other project values win over yours.
 
 | File | For |
 |---|---|
@@ -170,7 +170,7 @@ Two JSON files with the same keys. Lists add up, a `true` stays `true`, and othe
 | `verify_paths` | Run `verify` only when one of these paths or globs changed |
 | `protected_paths` | Paths or globs the agent may not change |
 | `deny_commands` | Command prefixes to block, e.g. `"git push"` |
-| `allow_paths` | Test data that looks like a secret |
+| `allow_paths` | Test data that looks like a secret. In `.harness.json`: only certificates and keys inside the project |
 | `keep_encoding` | Report files that were not UTF-8 and became UTF-8, or gained broken characters |
 | `rules` | First match wins. `tools`: regex for the whole tool name. `pattern`: searched in the command, file path or input JSON. `effect`: `block` (default) or `ask` |
 | `profile`, `reviewers` | See above |
@@ -190,8 +190,8 @@ The settings that apply are those of the file being changed, not of the folder t
 
 This prevents mistakes. It is not a security boundary, and it does not stop an agent that sets out to get around it. Keep the agents' own sandbox and permissions on.
 
-- **A project's `.harness.json` is code.** Its `verify` runs in your shell. Read it before you use an agent in a repository you do not trust, as you would a Makefile.
-- Shell commands are read by a small parser. It follows `sudo`, `env`, `bash -c`, `git -C` and the like. It does not see paths built from variables, or what `python -c`, `find -exec` or a script does. The end-of-turn check catches changes to protected paths made that way.
+- **A project's `.harness.json` is code.** Its `verify` runs in your shell. Read it before you use an agent in a repository you do not trust, as you would a Makefile. Its `allow_paths` can also open a real `*.pem` or `*.key` kept inside the project.
+- Shell commands are read by a small parser. It follows `sudo`, `env`, `bash -c` (also `bash -lc`), `git -C`, shell keywords (`if ...; then`, `do`, `{`) and the like. It does not see paths built from variables, or what `python -c`, `find -exec` or a script does. The end-of-turn check catches changes to protected paths made that way.
 - The end-of-turn check covers the session's repository and those the agent wrote to or entered with `cd`. If you edit files while the agent works, your edits count as the agent's.
 - Only well-known credential formats are recognized in file contents. A reviewer sees text that is not UTF-8 as replacement characters.
 - If a hook crashes or Python is missing, the tool call goes through and you see a message.
