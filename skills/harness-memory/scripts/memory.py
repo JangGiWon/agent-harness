@@ -446,7 +446,7 @@ def start(top, session, source, options, compacted):
         parts.append(present(top, session, source, options, lambda db: db.execute(
             "SELECT * FROM exp WHERE pinned=1 AND archived=0 ORDER BY used_at DESC LIMIT 5").fetchall()))
     if options.get("auto_capture", True):
-        parts.append("[agent-harness memory] When a failure took real diagnosis to fix, or the user corrects a wrong assumption "
+        parts.append("[agent-harness memory] Learning is on. When a failure took real diagnosis to fix, or the user corrects a wrong assumption "
                      "that could recur, record the lesson once with the harness-memory skill before you finish. "
                      "Not for routine edits, questions or one-off commands.")
     return "\n".join(filter(None, parts)) or None
