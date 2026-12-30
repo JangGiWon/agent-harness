@@ -476,9 +476,30 @@ def queue_prefix(session):
     return os.path.join(tempfile.gettempdir(), "agent-harness-{}.queue-".format(re.sub(r"[^\w-]", "_", session)))
 
 
+def state_path(session):
+    """The turn state guard/hook.py keeps for a session."""
+    return os.path.join(tempfile.gettempdir(), "agent-harness-{}.json".format(session))
+
+
+def caller():
+    """(session, source) of the agent that runs this command. An agent started from the other one's shell inherits its
+    session ID, so both are set: the inner one is the one whose turn began last.
+    shortcut: wrong if the outer agent gets a new prompt while the inner one still runs; needs a sign of nesting in the environment."""
+    def began(who):
+        try:
+            with open(state_path(who[0]), encoding="utf-8") as f:
+                return float(json.load(f).get("began", 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return -1.0
+    env = os.environ.get
+    ids = [(env("CLAUDE_CODE_SESSION_ID"), "claude-code"), (env("CODEX_SESSION_ID") or env("CODEX_THREAD_ID"), "codex")]
+    ids = [who for who in ids if who[0]]
+    return max(ids, key=began) if ids else ("", "claude-code" if env("CLAUDECODE") else "user")
+
+
 def enqueue(session, top, request):
     # the turn state written by the prompt hook proves that a hook of this session uses the same temp folder
-    if not session or not os.path.isfile(os.path.join(tempfile.gettempdir(), "agent-harness-{}.json".format(session))):
+    if not session or not os.path.isfile(state_path(session)):
         return False
     fd, tmp = tempfile.mkstemp(prefix="agent-harness-")  # one file per request, readable only by the user
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -637,7 +658,7 @@ def run(a):
     top = git(".", "rev-parse", "--show-toplevel")
     if not top:
         raise Refused("not in a git repository: memory is kept per repository")
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or ""
+    session, source = caller()
     if a.cmd in VIEWS:
         return view(a.cmd, a.arg, top, session)
     if os.environ.get("AGENT_HARNESS_REVIEW"):
@@ -663,7 +684,6 @@ def run(a):
         return "The memory is empty. The old file is {}: the user can delete it, or rename it back".format(backup)
     if a.cmd in ("add", "edit") and not core.find_config(top)[1].get("learning", {}).get("enabled"):
         raise Refused('learning is off. The user turns it on with "learning": {"enabled": true} in ~/.agent-harness.json or .harness.json')
-    source = "claude-code" if os.environ.get("CLAUDECODE") else "codex" if session else "user"
     r = {"cmd": a.cmd, "id": a.arg, "session": session or "cli-{}".format(int(time.time())), "source": source,
          "user_said": a.user_said, "global": a.use_global}
     if a.cmd in ("add", "edit"):

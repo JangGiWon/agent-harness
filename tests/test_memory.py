@@ -188,6 +188,31 @@ class Sharing(Case):
         self.assertIn("another problem", self.cli("list"))
         self.assertEqual(os.listdir(self.temp), ["agent-harness-c1.json"])
 
+    def test_agent_started_from_the_other_one_uses_its_own_session(self):
+        both = dict(CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="claude1", CODEX_THREAD_ID="codex1")
+        self.cli("add", data=LINK, agent="codex", session="", **both)  # no hook ran: nothing to compare
+        self.hook("prompt", "claude", "claude1", prompt="hello")
+        self.cli("add", data=dict(LINK, problem="only claude has a turn", solution="x"), agent="codex", session="", **both)
+        self.hook("prompt", "codex", "codex1", prompt="hello")   # Claude Code started Codex
+        self.cli("add", data=dict(LINK, problem="codex runs inside", solution="y"), agent="codex", session="", **both)
+        self.hook("prompt", "claude", "claude1", prompt="hello")  # Codex started Claude Code
+        self.cli("add", data=dict(LINK, problem="claude runs inside", solution="z"), agent="codex", session="", **both)
+        self.assertEqual(self.db().execute("SELECT session, source FROM evidence WHERE kind='worked' ORDER BY rowid").fetchall(),
+                         [("claude1", "claude-code"), ("claude1", "claude-code"), ("codex1", "codex"), ("claude1", "claude-code")])
+
+    def test_queue_of_codex_started_from_claude_is_stored(self):
+        if os.name == "nt" or os.getuid() == 0:
+            self.skipTest("needs file permissions")
+        self.hook("prompt", "claude", "claude1", prompt="hello")
+        self.hook("prompt", "codex", "codex1", prompt="hello")
+        os.mkdir(self.mem, 0o500)
+        self.addCleanup(os.chmod, self.mem, 0o700)
+        self.assertIn("queued", self.cli("add", data=LINK, agent="codex", session="", CLAUDECODE="1",
+                                         CLAUDE_CODE_SESSION_ID="claude1", CODEX_THREAD_ID="codex1"))
+        os.chmod(self.mem, 0o700)
+        self.hook("stop", "codex", "codex1")
+        self.assertIn("db_open", self.cli("list"))
+
 
 class Projects(Case):
     def test_isolated_and_global_only_on_request(self):
