@@ -16,7 +16,7 @@ Do this first, whether or not the repository already has a `.harness.json`. Skip
 
 1. Ask where the user keeps these settings, if anywhere (a notes vault, a dotfiles repository, a file from
    another PC). If they have them, read them from there and go to step 3.
-2. Otherwise ask four questions:
+2. Otherwise ask five questions:
    - Should the agent ask before `git commit` and `git push`? If yes, add a rule:
      `{"name": "commit-push", "tools": "Bash", "pattern": "\\bgit\\b[^;&|\\n]*\\b(commit|push)\\b", "effect": "ask", "message": "<their commit policy>"}`
    - Do they keep agent memory somewhere other than the agent's local memory folder? If yes,
@@ -25,6 +25,9 @@ Do this first, whether or not the repository already has a `.harness.json`. Skip
      That text goes in `"session_start"`. Keep it short: it is added to every session.
    - May another vendor's agent review their code? A cross review sends the diff and the files it reads to that
      provider. List the ones they accept: `"reviewers": ["codex", "claude"]`. Without it, each review needs their approval.
+   - Should Claude Code and Codex remember lessons from earlier sessions in a repository and share them? Notes stay on this PC,
+     but a recalled note goes to the provider of the agent that recalls it. If yes, `"learning": {"enabled": true}`.
+     In a container, `~/.agent-harness/` must be on a mounted volume, or the notes are lost with the container.
 3. Show the draft. Write it only after the user agrees. If every answer was no, write nothing.
 4. If the settings did not come from a place every PC can reach, suggest keeping a copy there, so the next PC
    reads it in step 1 instead of answering again.
@@ -36,6 +39,9 @@ Do this first, whether or not the repository already has a `.harness.json`. Skip
      `"Read(//**/id_ecdsa)"`, `"Read(//**/id_ed25519)"`, `"Read(//**/.netrc)"`, `"Read(//**/.pgpass)"`, `"Read(~/.codex/auth.json)"`.
      Not `*.pem` or `*.key`: deny beats allow, so a test certificate could not be let through.
    - with `block_local_memory`: `"Edit(~/.claude/projects/*/memory/**)"` in `deny`.
+   - with `learning`: `"allow": ["Bash(python3 <plugin folder>/skills/harness-memory/scripts/memory.py *)"]`, or each note
+     asks for approval. Use the folder this skill is in, with the version replaced by `*`. It also lets the agent edit and
+     delete notes without asking; say so.
    Show the lines first; editing this file asks the user.
 
 ## Repository settings (`.harness.json`)

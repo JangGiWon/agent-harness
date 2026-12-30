@@ -2,8 +2,8 @@
 
 usage: hook.py pre    (PreToolUse, every tool: built-in guards, then .harness.json rules)
        hook.py post   (PostToolUse: Edit, Write, MultiEdit, apply_patch; encoding check)
-       hook.py start  (SessionStart: add the configured session_start text to the agent's context)
-       hook.py prompt (UserPromptSubmit: remember the work tree at the start of the turn)
+       hook.py start  (SessionStart: add the configured session_start text, and pinned memory, to the agent's context)
+       hook.py prompt (UserPromptSubmit: remember the work tree at the start of the turn; recall related memory)
        hook.py stop   (Stop: completion check and verify, only if the agent changed the tree this turn)
 """
 import hashlib
@@ -14,12 +14,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import core  # noqa: E402
 
 CODEX = bool(os.environ.get("PLUGIN_ROOT"))  # Codex sets it for plugin hooks; Claude Code only sets CLAUDE_PLUGIN_ROOT
+AGENT = "codex" if CODEX else "claude-code"
 
 
 def file_path(tool_input):
@@ -200,6 +202,7 @@ def prompt(event, cwd):
     top = toplevel(cwd)
     base = top and baseline(top)
     state["turns"] = {top: base} if base else {}
+    state["began"], state["passed"] = time.time(), []  # repos whose verify passed this turn, for the lessons recorded in it
     save_state(event, state)
 
 
@@ -238,11 +241,14 @@ def stop_all(event, cwd):
     here = toplevel(cwd)
     tops = list(state["turns"]) if "turns" in state else [here]
     why, msgs, errors = None, [], []
+    sid = event.get("session_id", "x")
     for top in filter(None, tops):
         root, config, errs = core.find_config(cwd if top == here else top)
         errors += errs
         why, msg = stop(event, state, top, root, config)
         msgs += [msg] if msg else []
+        refused = memory(config, "settle", top, sid, AGENT, state.get("began", 0) if top in state.get("passed", []) else None)
+        msgs += ["[agent-harness] memory: " + m for m in refused or []]
         if why:
             break
     return why, " | ".join(msgs) or None, list(dict.fromkeys(errors))
@@ -260,6 +266,7 @@ def stop(event, state, top, root, config):
         return None, None  # already checked this exact result
     if check.get("sig") != sig:
         check = {"sig": sig, "fails": 0, "warned": False}
+        state["passed"] = [t for t in state.get("passed", []) if t != top]
     checks[top] = check
 
     def save():
@@ -352,9 +359,29 @@ def stop(event, state, top, root, config):
         ok, out = False, "timed out after {}s".format(timeout)
     if ok:
         check["passed"] = True
+        state.setdefault("passed", []).append(top)
         return finish(passed)
-    return fail("Verify failed: `{}`".format(cmd),
-                "Fix the cause, not the test. Last output:\n" + "\n".join(out.splitlines()[-40:]))
+    tail = "\n".join(out.splitlines()[-40:])
+    known = memory(config, "recall", top, event.get("session_id", "x"), AGENT, config.get("learning"), tail, 3.0)
+    return fail("Verify failed: `{}`".format(cmd), "Fix the cause, not the test. Last output:\n" + tail + ("\n" + known if known else ""))
+
+
+MEMORY_ERRORS = []
+
+
+def memory(config, call, *args):
+    """A function of the harness-memory skill, or None: learning is off, the skill was removed, or it failed.
+    A failure is reported, and the turn goes on without memory."""
+    if not config.get("learning", {}).get("enabled"):
+        return None
+    sys.path.append(os.path.join(HERE, "..", "skills", "harness-memory", "scripts"))
+    try:
+        import memory as m
+        return getattr(m, call)(*args)
+    except ImportError:
+        return None
+    except Exception as e:
+        MEMORY_ERRORS.append("[agent-harness] memory skipped: {}".format(e))
 
 
 def load_review():
@@ -414,10 +441,19 @@ def main():
         msg, why, effect, context = None, None, "block", None
         if mode == "start":
             context = config.get("session_start", "").strip() or None
+            top = config.get("learning", {}).get("enabled") and toplevel(cwd)
+            if top:
+                notes = memory(config, "start", top, event.get("session_id", "x"), AGENT, config["learning"],
+                               event.get("source") == "compact")
+                context = "\n".join(filter(None, [context, notes])) or None
             if not os.path.isfile(core.user_config_path()):  # a new PC: the user's own settings are not here yet
                 msg = "[agent-harness] no {} on this PC: run the harness-init skill to bring in your settings".format(core.user_config_path())
         elif mode == "prompt":
             prompt(event, cwd)
+            top = config.get("learning", {}).get("enabled") and toplevel(cwd)
+            if top:
+                context = memory(config, "recall", top, event.get("session_id", "x"), AGENT, config["learning"],
+                                 event.get("prompt") or "")
         elif mode == "stop":
             why, msg, errors = stop_all(event, cwd)
         elif mode == "pre":
@@ -434,11 +470,13 @@ def main():
     except Exception as e:  # a harness bug must not stop the agent, but must be seen
         print(json.dumps({"systemMessage": "[agent-harness] internal error in '{}' hook, guards skipped: {!r}".format(mode, e)}))
         return
+    msg = " | ".join(filter(None, [msg] + MEMORY_ERRORS)) or None
     if errors:  # bad config: the valid parts and built-in guards still apply
         msg = "[agent-harness] config problem, fix it: " + "; ".join(errors) + ((" | " + msg) if msg else "")
     out = {"systemMessage": msg} if msg else {}
     if context:
-        out["hookSpecificOutput"] = {"hookEventName": "SessionStart", "additionalContext": context}
+        out["hookSpecificOutput"] = {"hookEventName": "SessionStart" if mode == "start" else "UserPromptSubmit",
+                                     "additionalContext": context}
     if why and effect == "ask" and CODEX:  # Codex runs the tool anyway when a hook answers "ask"
         effect, why = "block", why + " Codex hooks cannot ask, so this is blocked: tell the user the exact command or edit to do themselves."
     if why and effect == "ask":
