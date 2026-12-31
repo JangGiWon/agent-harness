@@ -199,12 +199,12 @@ This prevents mistakes. It is not a security boundary, and it does not stop an a
 - If a hook crashes or Python is missing, the tool call goes through and you see a message.
 - Turn state is kept in the system's temporary folder, readable only by you. The review count and last result are in `.git/agent-harness-review.json`.
 
-| Environment | Status |
-|---|---|
-| Linux, WSL2 | Tested: Python 3.12, Claude Code 2.1.358, Codex 0.180.0 |
-| SSH remote, Podman, Docker | Expected to work when agent, Python and git are on the same side. Not tested |
-| macOS | Expected to work. Not tested |
-| Windows (Git Bash) | Guard paths tested by simulation only. `verify` runs in Git Bash. Codex hooks and cross review not tested |
+| Environment | Automated tests (CI, no login or model calls) | Used with the real agents |
+|---|---|---|
+| Linux, WSL2 | Pass on Ubuntu 24.04 with Python 3.8 to 3.15, and in containers with 3.6 and 3.7. WSL2 is not in CI | Python 3.12, Claude Code 2.1.358, Codex 0.180.0 |
+| SSH remote, Podman, Docker | Not in CI | Not tested. Expected to work when agent, Python and git are on the same side |
+| macOS | Pass with Python 3.8 and 3.15 | Not tested. Expected to work |
+| Windows (Git Bash) | Pass with Python 3.8 and 3.15, except the tests that need Unix features, which are skipped. `verify` runs in Git Bash | Not tested |
 
 ## Troubleshooting
 

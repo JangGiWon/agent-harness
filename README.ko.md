@@ -199,12 +199,12 @@ python3 skills/harness-memory/scripts/memory.py pin 12    # 그 밖에: unpin, a
 - 훅이 죽거나 Python이 없으면 도구 호출은 통과되고 메시지가 보인다.
 - 턴 상태는 시스템 임시 폴더에 본인만 읽을 수 있게 저장한다. 리뷰 횟수와 마지막 결과는 `.git/agent-harness-review.json`에 있다.
 
-| 환경 | 상태 |
-|---|---|
-| Linux, WSL2 | 시험함: Python 3.12, Claude Code 2.1.358, Codex 0.180.0 |
-| SSH 원격, Podman, Docker | 에이전트, Python, git이 같은 쪽에 있으면 될 것으로 본다. 시험 안 함 |
-| macOS | 될 것으로 본다. 시험 안 함 |
-| Windows(Git Bash) | 가드 경로만 흉내 내어 시험했다. `verify`는 Git Bash에서 돈다. Codex 훅과 교차 리뷰는 시험 안 함 |
+| 환경 | 자동 테스트(CI, 로그인과 모델 호출 없음) | 실제 에이전트로 사용 |
+|---|---|---|
+| Linux, WSL2 | Ubuntu 24.04의 Python 3.8~3.15, 컨테이너의 3.6과 3.7에서 통과. WSL2는 CI에 없다 | Python 3.12, Claude Code 2.1.358, Codex 0.180.0 |
+| SSH 원격, Podman, Docker | CI에 없다 | 시험 안 함. 에이전트, Python, git이 같은 쪽에 있으면 될 것으로 본다 |
+| macOS | Python 3.8과 3.15에서 통과 | 시험 안 함. 될 것으로 본다 |
+| Windows(Git Bash) | Python 3.8과 3.15에서 통과. Unix 기능이 필요한 테스트는 건너뛴다. `verify`는 Git Bash에서 돈다 | 시험 안 함 |
 
 ## 문제 해결
 
