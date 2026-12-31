@@ -25,6 +25,13 @@ VEIR = {"deny_commands": ["git commit", "git push"], "protected_paths": ["ntlip7
 
 
 class PluginHooks(unittest.TestCase):
+    def test_both_plugins_have_the_same_version(self):
+        versions = set()
+        for folder in (".claude-plugin", ".codex-plugin"):
+            with open(os.path.join(HERE, "..", folder, "plugin.json")) as f:
+                versions.add(json.load(f)["version"])
+        self.assertEqual(len(versions), 1, versions)
+
     def test_launchers(self):
         with open(os.path.join(HERE, "..", "hooks", "hooks.json")) as f:
             hooks = json.load(f)["hooks"]
@@ -550,7 +557,7 @@ class StopHook(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.d)
-        sid = "t" + self.d.replace("/", "_")
+        sid = "t" + os.path.basename(self.d)
         state = os.path.join(tempfile.gettempdir(), "agent-harness-{}.json".format(sid))
         for p in (state, state + ".lock"):
             if os.path.exists(p):
@@ -561,7 +568,7 @@ class StopHook(unittest.TestCase):
             f.write(text)
 
     def hook(self, mode, cwd=None, event=None, **env):
-        ev = dict(event or {}, cwd=cwd or self.d, session_id="t" + self.d.replace("/", "_"))
+        ev = dict(event or {}, cwd=cwd or self.d, session_id="t" + os.path.basename(self.d))
         r = subprocess.run([sys.executable, HOOK, mode], env=dict(os.environ, **env), input=json.dumps(ev).encode(),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return r.returncode, r.stdout.decode() + r.stderr.decode()
@@ -663,7 +670,7 @@ class StopHook(unittest.TestCase):
         self.write(".harness.json", json.dumps({"verify": "false", "protected_paths": ["lib/"]}))
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home)
-        ev = {"cwd": home, "session_id": "t" + self.d.replace("/", "_")}
+        ev = {"cwd": home, "session_id": "t" + os.path.basename(self.d)}
 
         def hook(mode, **kw):
             r = subprocess.run([sys.executable, HOOK, mode], input=json.dumps(dict(ev, **kw)).encode(),
@@ -689,7 +696,7 @@ class StopHook(unittest.TestCase):
         subprocess.run(self.git + ["commit", "-qm", "v"], check=True)
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home)
-        ev = {"cwd": home, "session_id": "t" + self.d.replace("/", "_")}
+        ev = {"cwd": home, "session_id": "t" + os.path.basename(self.d)}
         run = lambda mode, **kw: subprocess.run([sys.executable, HOOK, mode], input=json.dumps(dict(ev, **kw)).encode(),
                                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         run("prompt")
@@ -784,7 +791,7 @@ class StopHook(unittest.TestCase):
     def test_interrupt_stops_verify(self):
         self.write(".harness.json", json.dumps({"verify": "touch started; sleep 1; touch survived"}))
         p = subprocess.Popen([sys.executable, HOOK, "stop"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        p.stdin.write(json.dumps({"cwd": self.d, "session_id": "t" + self.d.replace("/", "_")}).encode())
+        p.stdin.write(json.dumps({"cwd": self.d, "session_id": "t" + os.path.basename(self.d)}).encode())
         p.stdin.close()
         while not os.path.exists(os.path.join(self.d, "started")):
             time.sleep(0.02)
@@ -804,7 +811,7 @@ class StopHook(unittest.TestCase):
 
         def hook(mode, **kw):
             r = subprocess.run([sys.executable, os.path.join(plugin, "guard", "hook.py"), mode], stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, input=json.dumps(dict(kw, cwd=self.d, session_id="t" + self.d.replace("/", "_"))).encode())
+                               stderr=subprocess.PIPE, input=json.dumps(dict(kw, cwd=self.d, session_id="t" + os.path.basename(self.d))).encode())
             return r.returncode, (r.stdout + r.stderr).decode()
 
         self.assertEqual(hook("pre", tool_name="Bash", tool_input={"command": "git reset --hard"})[0], 2)
@@ -898,7 +905,7 @@ class StopHook(unittest.TestCase):
         for r in repos:
             shutil.copytree(self.d, r)
         self.hook("prompt", home)
-        sid = "t" + self.d.replace("/", "_")
+        sid = "t" + os.path.basename(self.d)
         ps = []
         for r in repos:
             p = subprocess.Popen([sys.executable, HOOK, "pre"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)

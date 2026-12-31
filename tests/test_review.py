@@ -56,6 +56,9 @@ class Review(unittest.TestCase):
             with open(path, "w") as f:
                 f.write(FAKE.format(python=sys.executable))
             os.chmod(path, 0o755)
+            if os.name == "nt":  # no #! lines there; npm installs the real CLIs as .cmd files too
+                with open(path + ".cmd", "w") as f:
+                    f.write('@"{}" "%~dp0{}" %*\n'.format(sys.executable, name))
         self.env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"],
                         AGENT_HARNESS_USER_CONFIG=os.path.join(self.bin, "user.json"))
         self.env.pop("AGENT_HARNESS_REVIEW", None)
@@ -129,6 +132,8 @@ class Review(unittest.TestCase):
         self.plan(sleep=2, answer=APPROVED)
         code, out = self.review("--timeout", "1")
         self.assertEqual((code, out["reason"]), (2, "timeout"))
+        if os.name == "nt":
+            return  # no SIGTERM to catch there: send_signal ends the process at once
         os.remove(os.path.join(self.bin, "seen.json"))
         p = subprocess.Popen([sys.executable, SCRIPT, "--reviewer", "codex", "--user-approved"], cwd=self.d, env=self.env,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)

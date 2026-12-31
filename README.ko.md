@@ -1,5 +1,7 @@
 # agent-harness
 
+[![CI](https://github.com/JangGiWon/agent-harness/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JangGiWon/agent-harness/actions/workflows/ci.yml)
+
 코딩 에이전트용 작은 하네스. Claude Code와 Codex에 같은 가드와 같은 완료 검사를 붙이고, 서로의 작업을 리뷰하게 한다. [English](README.md)
 
 **Less orchestration. More autonomy. Verified results.** 평범한 코드로만 동작한다. 정책 검사에 모델을 추가로 부르지 않고, 상시 프로세스도, Python과 git 말고 다른 의존성도 없다.

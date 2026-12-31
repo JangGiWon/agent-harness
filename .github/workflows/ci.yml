@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        python: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+        include:  # the oldest and newest Python that setup-python has for the runner
+          - {os: macos-latest, python: '3.8'}
+          - {os: macos-latest, python: '3.15'}
+          - {os: windows-latest, python: '3.6'}
+          - {os: windows-latest, python: '3.15'}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests
+        shell: bash  # Git Bash on Windows: the hooks need sh
+
+  test-old-python:  # setup-python has no 3.6 or 3.7 for current Ubuntu runners
+    name: container, Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    container: python:${{ matrix.python }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.6', '3.7']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python -m unittest discover -s tests
+
+  plugins:  # manifests only: no login, no model calls
+    name: Claude Code and Codex plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm install --global @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
+      - name: Claude Code
+        run: |
+          claude plugin validate .
+          claude plugin validate --strict .claude-plugin/plugin.json
+      - name: Codex marketplace
+        run: |
+          export CODEX_HOME="$RUNNER_TEMP/codex-marketplace"
+          mkdir "$CODEX_HOME"
+          codex plugin marketplace add "$PWD"
+          codex plugin list | grep agent-harness@agent-harness
+      - name: Codex install  # the marketplace points at main, so install this checkout through a local one
+        run: |
+          export CODEX_HOME="$RUNNER_TEMP/codex-install"
+          local="$RUNNER_TEMP/local-marketplace"
+          mkdir -p "$CODEX_HOME" "$local/.agents/plugins" "$local/plugin"
+          git archive HEAD | tar -x -C "$local/plugin"
+          jq '.plugins[0].source = {source: "local", path: "./plugin"}' .agents/plugins/marketplace.json > "$local/.agents/plugins/marketplace.json"
+          codex plugin marketplace add "$local"
+          codex plugin add agent-harness@agent-harness

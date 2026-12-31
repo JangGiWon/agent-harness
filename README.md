@@ -1,5 +1,7 @@
 # agent-harness
 
+[![CI](https://github.com/JangGiWon/agent-harness/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JangGiWon/agent-harness/actions/workflows/ci.yml)
+
 A small harness for coding agents. Claude Code and Codex get the same guards, the same check before they say "done", and a way to review each other's work. [한국어](README.ko.md)
 
 **Less orchestration. More autonomy. Verified results.** Plain code, no extra model calls for policy checks, no background process, no dependency beyond Python and git.
