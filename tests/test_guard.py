@@ -505,6 +505,17 @@ class StopHook(unittest.TestCase):
     def stop(self):
         return self.hook("stop")
 
+    def test_codex_plugin_checkout_keeps_trusted_index(self):
+        # Same contents, different stat data: git diff would refresh the cached plugin's index.
+        os.utime(os.path.join(self.d, "a.py"), (1000000000, 1000000000))
+        index = os.path.join(self.d, ".git", "index")
+        with open(index, "rb") as f:
+            before = f.read()
+        for mode in ("prompt", "stop"):
+            self.assertEqual(self.hook(mode, PLUGIN_ROOT=self.d), (0, ""))
+        with open(index, "rb") as f:
+            self.assertEqual(before, f.read())
+
     def test_verify_paths_skips_unrelated_edits(self):
         os.makedirs(os.path.join(self.d, "src"))
         self.write(".harness.json", json.dumps({"verify": "false", "verify_paths": ["src/"]}))

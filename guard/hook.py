@@ -161,6 +161,10 @@ def toplevel(d):
     while d and not os.path.isdir(d) and os.path.dirname(d) != d:  # a Write into a folder not made yet
         d = os.path.dirname(d)
     out = git(d or ".", "rev-parse", "--show-toplevel")
+    # Codex hashes the installed checkout including .git/index. Even git diff can refresh it
+    # and invalidate every hook. Never track the plugin itself as a work repo.
+    if out and CODEX and core._rel(core.full(out.strip(), True), core.full(os.environ["PLUGIN_ROOT"], True)) == ".":
+        return None
     return core.slash(out.strip()) if out else None
 
 
