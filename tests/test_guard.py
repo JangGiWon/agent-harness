@@ -23,6 +23,23 @@ VEIR = {"deny_commands": ["git commit", "git push"], "protected_paths": ["ntlip7
         "keep_encoding": True, "allow_paths": ["tests/certs/*.pem"]}
 
 
+class PluginHooks(unittest.TestCase):
+    def test_launchers(self):
+        with open(os.path.join(HERE, "..", "hooks", "hooks.json")) as f:
+            hooks = json.load(f)["hooks"]
+        self.assertIn("apply_patch", hooks["PostToolUse"][0]["matcher"].split("|"))
+        with tempfile.TemporaryDirectory(prefix="plugin root ") as root:
+            os.mkdir(os.path.join(root, "guard"))
+            with open(os.path.join(root, "guard", "run.sh"), "w") as f:
+                f.write('echo "$1"\n')
+            for var in ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"):
+                env = {var: root, "PATH": os.environ["PATH"]}
+                for event, mode in (("SessionStart", "start"), ("UserPromptSubmit", "prompt"),
+                                    ("PreToolUse", "pre"), ("PostToolUse", "post"), ("Stop", "stop")):
+                    cmd = hooks[event][0]["hooks"][0]["command"]
+                    self.assertEqual(subprocess.check_output(["sh", "-c", cmd], env=env).strip(), mode.encode())
+
+
 class Command(unittest.TestCase):
     def deny(self, cmd, cfg=None):
         self.assertIsNotNone(core.check_command(cmd, cfg or {}), cmd)
