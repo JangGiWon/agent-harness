@@ -90,7 +90,7 @@ python3 skills/cross-review/scripts/review.py --reviewer claude --requirements "
 }
 ```
 
-- 종료 코드 0은 승인, 1은 수정 요청, 2는 리뷰 못 함이다. 2일 때는 `reason`(`not_installed`, `auth`, `rate_limit`, `network`, `timeout`, `bad_response`, `incomplete`, `too_large`, `consent`, `round_limit`, `state`, `internal` 등)과 할 일(`next`)이 나온다. 실패를 승인으로 알리는 일은 없다.
+- 종료 코드 0은 승인, 1은 수정 요청, 2는 리뷰 못 함이다. 2일 때는 `reason`(`not_installed`, `auth`, `rate_limit`, `network`, `timeout`, `bad_response`, `incomplete`, `too_large`, `consent`, `round_limit`, `changing`, `state`, `internal` 등)과 할 일(`next`)이 나온다. 실패를 승인으로 알리는 일은 없다.
 - 리뷰어는 요구사항, 검사 결과, diff를 받는다. 대화는 받지 않는다. 저장소를 읽을 수는 있지만 고칠 수는 없다.
 - **동의.** 리뷰하면 코드가 리뷰어의 제공사로 전송된다. 사용자가 동의(`--user-approved`)하거나 `~/.agent-harness.json`의 `"reviewers"`에 리뷰어를 적기 전에는 스크립트가 거부한다. 프로젝트의 `"reviewers"`는 범위를 좁힐 수만 있고, `[]`이면 금지다.
 - **상한.** 같은 기준 커밋에서 2시간 안에 리뷰어 실행 3번, 한 번에 9분(`--timeout`), diff 300,000자. 리뷰어는 다른 리뷰를 시작할 수 없다.
@@ -171,14 +171,14 @@ python3 skills/harness-memory/scripts/memory.py pin 12    # 그 밖에: unpin, a
 | `protected_paths` | 에이전트가 바꾸면 안 되는 경로나 glob |
 | `deny_commands` | 막을 명령의 앞부분. 예: `"git push"` |
 | `allow_paths` | 비밀 파일처럼 보이는 시험 데이터. `.harness.json`에서는 프로젝트 안의 인증서와 키만 |
-| `keep_encoding` | UTF-8이 아니던 파일이 UTF-8로 바뀌거나 글자가 깨지면 알린다 |
-| `rules` | 처음 맞는 것 하나가 적용된다. `tools`: 도구 이름 전체에 맞출 정규식. `pattern`: 명령, 파일 경로, 입력 JSON에서 찾는다. `effect`: `block`(기본) 또는 `ask` |
+| `keep_encoding` | UTF-8이 아니던 파일이 UTF-8로 바뀌거나 UTF-8 글자가 섞이거나 글자가 깨지면 알린다 |
+| `rules` | 맞는 규칙 중 `block`이 순서와 상관없이 `ask`보다 우선한다. `tools`: 도구 이름 전체에 맞출 정규식. `pattern`: 명령, 파일 경로, 입력 JSON에서 찾는다. `effect`: `block`(기본) 또는 `ask` |
 | `profile`, `reviewers` | 위 설명 참고 |
 | `session_start` | 세션이 시작될 때 에이전트 맥락에 넣을 글. 짧게 쓴다 |
 | `block_local_memory` | Claude Code의 로컬 기억 폴더 쓰기를 막는다. 기억을 다른 곳에 모으는 사람용 |
 | `learning` | 경험 메모리 참고 |
 
-에이전트를 연 폴더가 아니라 바꾸는 파일이 속한 프로젝트의 설정이 적용된다. 에이전트는 첫 설정을 만들 수는 있지만 고칠 수는 없다. 설정 확인: `python3 guard/core.py <프로젝트 폴더>`
+에이전트를 연 폴더가 아니라 바꾸는 파일이 속한 프로젝트의 설정이 적용된다. 셸 명령은 작업하는 폴더와 쓰는 파일이 속한 모든 프로젝트의 설정을 통과해야 한다. 에이전트는 첫 설정을 만들 수는 있지만 고칠 수는 없다. 설정 확인: `python3 guard/core.py <프로젝트 폴더>`
 
 ## Claude Code와 Codex의 차이
 
@@ -192,7 +192,7 @@ python3 skills/harness-memory/scripts/memory.py pin 12    # 그 밖에: unpin, a
 
 - **프로젝트의 `.harness.json`은 코드다.** `verify`가 내 셸에서 돈다. 믿지 못하는 저장소에서 에이전트를 쓰기 전에 Makefile처럼 읽어 본다. 프로젝트 안에 진짜 `*.pem`, `*.key`가 있으면 프로젝트의 `allow_paths`로 열릴 수 있다.
 - 셸 명령은 작은 파서로 읽는다. `sudo`, `env`, `bash -c`(`bash -lc` 포함), `git -C`, 셸 키워드(`if ...; then`, `do`, `{`) 등은 따라간다. 변수로 만든 경로나 `python -c`, `find -exec`, 스크립트가 하는 일은 보지 못한다. 그렇게 바뀐 보호 경로는 턴이 끝날 때 잡는다.
-- 턴 끝 검사는 세션의 저장소와, 에이전트가 파일을 쓰거나 `cd`로 들어간 저장소를 본다. 에이전트가 일하는 동안 사용자가 고친 것은 에이전트 변경으로 본다.
+- 턴 끝 검사는 세션의 저장소와, 에이전트가 파일을 쓰거나 `cd`로 들어간 저장소를 본다. 누가 바꿨는지가 아니라 턴 동안 무엇이 바뀌었는지를 본다. 그사이 사용자나 다른 에이전트가 고친 것도 검사하고, 에이전트에게는 건드리지 말라고 알린다. 읽거나 찾기만 한 턴은 검사하지 않는다. 두 에이전트를 동시에 쓸 때는 git worktree를 하나씩 주는 것이 좋다.
 - 파일 내용에서는 잘 알려진 인증 정보 형식만 알아본다. UTF-8이 아닌 글자는 리뷰어에게 깨진 글자로 보인다.
 - 훅이 죽거나 Python이 없으면 도구 호출은 통과되고 메시지가 보인다.
 - 턴 상태는 시스템 임시 폴더에 본인만 읽을 수 있게 저장한다. 리뷰 횟수와 마지막 결과는 `.git/agent-harness-review.json`에 있다.

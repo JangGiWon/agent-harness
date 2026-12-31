@@ -183,11 +183,15 @@ def find_config(start):
 
 def check_rules(tool, subject, config):
     """subject: the command (shell), the file path (file tools), or the input JSON (other tools).
-    Returns (effect, message) for the first matching rule, or None."""
-    for r in config.get("rules", []):
-        if r["_tools"].fullmatch(tool) and r["_pat"].search(subject):
-            return r.get("effect", "block"), "rule '{}': {}".format(r["name"], r["message"])
-    return None
+    Returns (effect, message) of the first matching rule that blocks, else the first that asks, or None."""
+    return strictest([(r.get("effect", "block"), "rule '{}': {}".format(r["name"], r["message"]))
+                      for r in config.get("rules", []) if r["_tools"].fullmatch(tool) and r["_pat"].search(subject)])
+
+
+def strictest(hits):
+    """hits: [(effect, message) or None]. A block wins over an ask, wherever it stands."""
+    hits = [h for h in hits if h]
+    return next((h for h in hits if h[0] == "block"), hits[0] if hits else None)
 
 
 # Words a command can follow directly: `then rm x` runs rm.
@@ -361,7 +365,7 @@ def _simple(toks, depth):
 
 
 def _file_writes(words):
-    """Files a simple command writes, by its arguments (redirects are found separately)."""
+    """Files a simple command writes or takes away, by its arguments (redirects are found separately)."""
     if not words:
         return []
     cmd, args = words[0], words[1:]
@@ -371,7 +375,9 @@ def _file_writes(words):
     if cmd in ("sed", "perl") and any(a == "--in-place" or a.startswith("--in-place=") or
                                       re.match(r"^-[a-zA-Z]*i", a) for a in args):
         return plain  # includes the script text; it never looks like a protected path
-    if cmd in ("cp", "mv", "install", "ln", "rsync"):
+    if cmd == "mv":
+        return plain  # the sources are gone from their place too
+    if cmd in ("cp", "install", "ln", "rsync"):
         if "-t" in args:
             return args[args.index("-t") + 1:][:1]
         return plain[-1:]
@@ -520,7 +526,7 @@ def check_secret(path, config):
         return None
     if any(fnmatch.fnmatch(path, slash(g)) or fnmatch.fnmatch(base, g) for g in config.get("allow_paths", [])):
         return None
-    if _project_allows(path, config):
+    if _project_allows(path, config) or _project_allows(path, find_config(path)[1]):  # the file's own project may differ
         return None
     return ("{} looks like a secret (key, token or credentials). Do not read or change it; "
             "ask the user. If it is test data, the user can add it to allow_paths: in .harness.json for a certificate "
@@ -580,7 +586,7 @@ def _is_utf8(b):
 
 def check_encoding(old, new):
     """old: file bytes at HEAD (None if new file), new: bytes after the edit.
-    Deny when a legacy-encoded file (e.g. EUC-KR) became UTF-8, or new U+FFFD appeared."""
+    Deny when a legacy-encoded file (e.g. EUC-KR) became UTF-8 or got UTF-8 text added, or new U+FFFD appeared."""
     if old is None:
         return None
     if not _is_utf8(old) and _is_utf8(new) and re.search(rb"[\x80-\xff]", new):
@@ -589,6 +595,12 @@ def check_encoding(old, new):
     if new.count(b"\xef\xbf\xbd") > old.count(b"\xef\xbf\xbd"):
         return ("The edit added U+FFFD replacement characters: non-ASCII text was broken. "
                 "Restore the lost text (git diff shows it) and keep the file's original encoding.")
+    if not _is_utf8(old) and b"\0" not in old:
+        # a run of non-ASCII bytes that is valid UTF-8 with a 3-byte character (Korean): EUC-KR Korean text never is
+        runs = set(re.findall(rb"[\x80-\xff]+", new)) - set(re.findall(rb"[\x80-\xff]+", old))
+        if any(_is_utf8(r) and re.search(rb"[\xe1-\xef]", r) for r in runs):
+            return ("UTF-8 text was added to a file that is not UTF-8 (likely EUC-KR), so the file now mixes two encodings. "
+                    "Write the added text in the file's original encoding.")
     return None
 
 

@@ -90,7 +90,7 @@ python3 skills/cross-review/scripts/review.py --reviewer claude --requirements "
 }
 ```
 
-- Exit code 0: approved. 1: changes requested. 2: no review, with a `reason` (`not_installed`, `auth`, `rate_limit`, `network`, `timeout`, `bad_response`, `incomplete`, `too_large`, `consent`, `round_limit`, `state`, `internal`, ...) and what to do `next`. A failure is never reported as an approval.
+- Exit code 0: approved. 1: changes requested. 2: no review, with a `reason` (`not_installed`, `auth`, `rate_limit`, `network`, `timeout`, `bad_response`, `incomplete`, `too_large`, `consent`, `round_limit`, `changing`, `state`, `internal`, ...) and what to do `next`. A failure is never reported as an approval.
 - The reviewer gets the requirements, check results and diff, not the conversation. It can read the repository but not change it.
 - **Consent.** A review sends code to the reviewer's provider. The script refuses until you agree (`--user-approved`) or list the reviewer in `"reviewers"` in `~/.agent-harness.json`. A project's `"reviewers"` can only narrow that; `[]` forbids it.
 - **Limits.** At most 3 reviewer runs per base commit within 2 hours, 9 minutes each (`--timeout`), 300,000 characters of diff. A reviewer cannot start another review.
@@ -171,14 +171,14 @@ Two JSON files with the same keys. Lists add up, a `true` stays `true`, and the 
 | `protected_paths` | Paths or globs the agent may not change |
 | `deny_commands` | Command prefixes to block, e.g. `"git push"` |
 | `allow_paths` | Test data that looks like a secret. In `.harness.json`: only certificates and keys inside the project |
-| `keep_encoding` | Report files that were not UTF-8 and became UTF-8, or gained broken characters |
-| `rules` | First match wins. `tools`: regex for the whole tool name. `pattern`: searched in the command, file path or input JSON. `effect`: `block` (default) or `ask` |
+| `keep_encoding` | Report files that were not UTF-8 and became UTF-8 or got UTF-8 text added, or gained broken characters |
+| `rules` | A matching `block` wins over a matching `ask`, whatever the order. `tools`: regex for the whole tool name. `pattern`: searched in the command, file path or input JSON. `effect`: `block` (default) or `ask` |
 | `profile`, `reviewers` | See above |
 | `session_start` | Text added to the agent's context when a session starts. Keep it short |
 | `block_local_memory` | Block writes to Claude Code's local memory folder, for people who keep memory elsewhere |
 | `learning` | See Experience memory |
 
-The settings that apply are those of the file being changed, not of the folder the agent was opened in. An agent can create a first config but never change one. Check a config with `python3 guard/core.py <project folder>`.
+The settings that apply are those of the file being changed, not of the folder the agent was opened in. A shell command must pass the settings of every project it works in or writes to. An agent can create a first config but never change one. Check a config with `python3 guard/core.py <project folder>`.
 
 ## Claude Code and Codex differ
 
@@ -192,7 +192,7 @@ This prevents mistakes. It is not a security boundary, and it does not stop an a
 
 - **A project's `.harness.json` is code.** Its `verify` runs in your shell. Read it before you use an agent in a repository you do not trust, as you would a Makefile. Its `allow_paths` can also open a real `*.pem` or `*.key` kept inside the project.
 - Shell commands are read by a small parser. It follows `sudo`, `env`, `bash -c` (also `bash -lc`), `git -C`, shell keywords (`if ...; then`, `do`, `{`) and the like. It does not see paths built from variables, or what `python -c`, `find -exec` or a script does. The end-of-turn check catches changes to protected paths made that way.
-- The end-of-turn check covers the session's repository and those the agent wrote to or entered with `cd`. If you edit files while the agent works, your edits count as the agent's.
+- The end-of-turn check covers the session's repository and those the agent wrote to or entered with `cd`. It sees what changed during the turn, not who changed it: an edit you or another agent makes meanwhile is checked too, and the agent is told to leave it alone. A turn that only read or searched is not checked. Two agents that work at the same time are best given a git worktree each.
 - Only well-known credential formats are recognized in file contents. A reviewer sees text that is not UTF-8 as replacement characters.
 - If a hook crashes or Python is missing, the tool call goes through and you see a message.
 - Turn state is kept in the system's temporary folder, readable only by you. The review count and last result are in `.git/agent-harness-review.json`.

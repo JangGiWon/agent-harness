@@ -153,6 +153,24 @@ def collect(top, base, paths):
     return diff, held, redacted
 
 
+def snapshot(top, base, paths):
+    """(signature, collect()) of the same content: another agent or the user may be editing the folder."""
+    for _ in range(3):
+        sig = signature(top, base)
+        collected = collect(top, base, paths)
+        if signature(top, base) == sig:
+            return sig, collected
+    raise ReviewError("changing", "files keep changing while the diff is built", "Run it again when the edits are finished.")
+
+
+def resolve_base(top, rev):
+    """The commit of rev, or a tree: the empty tree stands for a repository without a commit."""
+    if rev == "HEAD" and not git(top, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)):
+        return git(top, "hash-object", "-t", "tree", "--stdin").strip()
+    commit = git(top, "rev-parse", "--verify", "-q", rev + "^{commit}", ok=(0, 1, 128)).strip()
+    return commit or git(top, "rev-parse", "--verify", rev + "^{tree}").strip()
+
+
 def state_path(top):
     # in the git folder: the agent's shell and its hooks may have different temp folders
     return os.path.join(top, git(top, "rev-parse", "--git-path", "agent-harness-review.json").strip())
@@ -295,13 +313,10 @@ def review(a):
     if os.environ.get("AGENT_HARNESS_REVIEW"):
         raise ReviewError("nested", "this agent is itself a reviewer", "Review the change yourself; do not call another agent.")
     top = git(".", "rev-parse", "--show-toplevel").strip()
-    if a.base == "HEAD" and not git(top, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)):
-        base = git(top, "hash-object", "-t", "tree", "--stdin").strip()  # no commit yet: compare with the empty tree
-    else:
-        base = git(top, "rev-parse", "--verify", a.base + "^{commit}").strip()
+    base = resolve_base(top, a.base)
     paths = [os.path.relpath(os.path.realpath(p), os.path.realpath(top)) for p in a.paths]
     check_consent(top, sum(changed_files(top, base, paths), []), a.reviewer, a.user_approved)
-    diff, held, redacted = collect(top, base, paths)
+    sig, (diff, held, redacted) = snapshot(top, base, paths)
     if not diff.strip():
         raise ReviewError("nothing", "no changes to send" + (", left out: " + ", ".join(held) if held else ""), "Check --base and the paths.")
     if len(diff) > MAX_DIFF:
@@ -318,7 +333,7 @@ def review(a):
         raise ReviewError("not_installed", a.reviewer + " is not on PATH", "Install it, or use another reviewer.")
     state["runs"][base] = runs + 1
     save_state(top, state)
-    sig, t = signature(top, base), time.time()
+    t = time.time()
     result = ask(a.reviewer, PROMPT.format(requirements=a.requirements or "(none given)", checks=a.checks or "(none)",
                                            base=base, diff=diff), top, a.timeout, a.model)
     result.update(reviewer=a.reviewer, base=base, run="{}/{}".format(runs + 1, MAX_RUNS),

@@ -6,6 +6,7 @@ usage: hook.py pre    (PreToolUse, every tool: built-in guards, then .harness.js
        hook.py prompt (UserPromptSubmit: remember the work tree at the start of the turn; recall related memory)
        hook.py stop   (Stop: completion check and verify, only if the agent changed the tree this turn)
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -28,80 +29,48 @@ def file_path(tool_input):
     return core.slash(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
 
 
-def target(event, cwd):
-    """(file the tool acts on, whether it writes it). Its project's .harness.json applies, not the one
-    around cwd: the session may be opened in home while the file is in a repo. A shell command: its first write."""
+def places(event, cwd):
+    """([files the tool acts on], [folders a shell command works in]), absolute. Each one's own .harness.json applies:
+    the session may be opened in home while the file is in a repo."""
     tool, ti = event.get("tool_name", ""), event.get("tool_input") or {}
     if tool == "Bash":
-        w = core.bash_writes(ti.get("command", ""), cwd)
-        return (w[0], True) if w else (None, False)
-    if tool == "apply_patch":
-        w = core.patch_files(ti.get("command", ""), cwd)
-        return (w[0], True) if w else (None, False)
+        return core.bash_writes(ti.get("command", ""), cwd), core.bash_dirs(ti.get("command", ""), cwd)
+    if tool == "apply_patch":  # Codex edits files with it, several in one call
+        return core.patch_files(ti.get("command", ""), cwd), []
     p = file_path(ti) or (core.slash(ti.get("path") or "") if tool == "Grep" else "")
-    return (core.full(os.path.join(cwd, p)), tool in core.FILE_TOOLS) if p else (None, False)
+    return [core.full(os.path.join(cwd, p))] if p else [], []
 
 
-def pre(event, root, config):
-    """Returns (effect, message): effect is 'block' or 'ask'; (None, None) allows.
-    Order: built-in blocks, then asks for the agent's own config, then .harness.json rules."""
+def pre(event, cwd, files, found):
+    """Returns (effect, message): effect is 'block' or 'ask'; (None, None) allows. A block wins over an ask.
+    found: {place: find_config(place)}. A command must pass the config of every project it works in or writes to."""
     tool, ti = event.get("tool_name", ""), event.get("tool_input", {})
-    cwd = event.get("cwd") or os.getcwd()
+    configs = list({root: config for root, config, _ in found.values()}.values())
+    hits = []
     if tool == "Bash":
         command = ti.get("command", "")
-        writes = core.bash_writes(command, cwd)
-        why = core.check_command(command, config, cwd)
-        for p in writes:
-            why = why or core.check_write(p, root, config)
-        if why:
-            return "block", why
-        for p in writes:
-            why = core.check_agent_config(p)
-            if why:
-                return "ask", why
-        hit = core.check_rules(tool, core._strip_heredocs(command), config)  # heredoc text is data (a file, a script)
-        for words, _, _ in core._segments(command):  # without wrappers and git options: `git -c a=b push` is `git push`
-            hit = hit or core.check_rules(tool, " ".join(words), config)
-        for p in writes:
-            hit = hit or core.check_rules_file(p, config)
-        return hit or (None, None)
-    if tool == "apply_patch":  # Codex edits files with it, several in one call
-        files = core.patch_files(ti.get("command", ""), cwd)
-        checks = [(core.check_write(p, *core.find_config(p)[:2]), "block") for p in files]
-        checks += [(core.check_agent_config(p), "ask") for p in files]
-        for why, effect in checks:
-            if why:
-                return effect, why
-        for p in files:
-            hit = core.check_rules_file(p, core.find_config(p)[1])
-            if hit:
-                return hit
-        return core.check_rules(tool, "\n".join(files), config) or (None, None)
-    path = file_path(ti) or (core.slash(ti.get("path") or "") if tool == "Grep" else "")
-    if path:
-        if tool in ("Read", "Grep"):
-            why = core.check_secret(path, config)
-        elif tool in core.FILE_TOOLS:
-            why = core.check_write(path, root, config)
-        else:
-            why = None
-        if why:
-            return "block", why
-        if tool in core.FILE_TOOLS:
-            why = core.check_agent_config(path)
-            if why:
-                return "ask", why
-    subject = file_path(ti) or json.dumps(ti, ensure_ascii=False)[:20000]
-    return core.check_rules(tool, subject, config) or (None, None)
-
-
-def post(event, root, config):
-    ti = event.get("tool_input", {})
-    if event.get("tool_name") == "apply_patch":
-        paths = core.patch_files(ti.get("command", ""), event.get("cwd") or os.getcwd())
+        hits += [("block", why) for why in (core.check_command(command, c, cwd) for c in configs) if why]
+        # heredoc text is data (a file, a script); without wrappers and git options `git -c a=b push` is `git push`
+        subjects = [core._strip_heredocs(command)] + [" ".join(words) for words, _, _ in core._segments(command)]
+    elif tool == "apply_patch":
+        subjects = ["\n".join(files)]
     else:
-        paths = [file_path(ti)]
-    return next(filter(None, (post_file(p, root, config) for p in paths)), None)
+        subjects = [file_path(ti) or json.dumps(ti, ensure_ascii=False)[:20000]]
+    writes = files if tool in ("Bash", "apply_patch") + core.FILE_TOOLS else []
+    for p in writes:
+        hits.append(("block", core.check_write(p, *found[p][:2])))
+        hits.append(("ask", core.check_agent_config(p)))
+    if tool in ("Read", "Grep"):
+        hits += [("block", core.check_secret(p, found[p][1])) for p in files]
+    hits = [h for h in hits if h[1]]
+    hits += [core.check_rules(tool, s, c) for c in configs for s in subjects]
+    if tool in ("Bash", "apply_patch"):
+        hits += [core.check_rules_file(p, found[p][1]) for p in writes]
+    return core.strictest(hits) or (None, None)
+
+
+def post(files, found):
+    return next(filter(None, (post_file(p, *found[p][:2]) for p in files)), None)
 
 
 def post_file(path, root, config):
@@ -114,6 +83,8 @@ def post_file(path, root, config):
         return core.check_encoding(old, f.read())
 
 
+# Tools that change no file. A turn with only these is idle: what changed meanwhile is the user's or another agent's.
+READ_ONLY = ("Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "Skill")
 MAX_VERIFY_BLOCKS = 3  # then let the agent stop and tell the user, instead of looping forever
 HOOK_TIMEOUT = 900    # Stop hook timeout in hooks.json; verify must end before it
 MAX_SCAN = 1000000    # bytes: larger files are skipped by the completion check
@@ -122,7 +93,7 @@ MAX_SCAN = 1000000    # bytes: larger files are skipped by the completion check
 def git(root, *args, raw=False):
     # quotepath=off: git would print a Korean file name as "\354\227...", which is no path on disk
     r = subprocess.run(["git", "-C", root, "-c", "core.quotepath=off"] + list(args),
-                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if r.returncode != 0:
         return None
     return r.stdout if raw else r.stdout.decode("utf-8", "replace")
@@ -194,47 +165,77 @@ def save_state(event, state):
     os.replace(tmp, state_file(event))
 
 
+@contextlib.contextmanager
+def locked(event):
+    """One hook process of the session at a time. The system drops the lock when the process dies."""
+    with open(state_file(event) + ".lock", "w") as f:
+        if core.WINDOWS:
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def head_of(top):
+    """The HEAD commit, or the empty tree in a repo without a commit."""
+    return (git(top, "rev-parse", "--verify", "-q", "HEAD") or git(top, "hash-object", "-t", "tree", "--stdin") or "").strip()
+
+
 def baseline(top):
-    head = git(top, "rev-parse", "HEAD")
-    return head and {"head": head.strip(), "dirty": dirty(top, "HEAD")}
+    head = head_of(top)
+    return {"head": head, "dirty": dirty(top, head)}
 
 
 def prompt(event, cwd):
     """UserPromptSubmit: remember HEAD and the files the user had already changed, as the turn's baseline.
-    Other repos get theirs on the agent's first write there (note_repo)."""
+    Other repos get theirs on the agent's first write there (note_work)."""
     state = load_state(event)
     top = toplevel(cwd)
     base = top and baseline(top)
     state["turns"] = {top: base} if base else {}
+    state["acted"] = False
     state["began"], state["passed"] = time.time(), []  # repos whose verify passed this turn, for the lessons recorded in it
     save_state(event, state)
 
 
-def note_repo(event, folder):
-    """PreToolUse of a write, or of a shell command run in folder: the session may have been opened outside
-    the repo (e.g. in home), so that repo gets its baseline now, before the tool runs, and Stop checks it too."""
+def known_top(folder, turns):
+    """The git root of folder. Found by its .git, without running git, when it is already in turns.
+    A worktree or clone inside a known repo is a repo of its own."""
+    d = core.full(folder)
+    while not os.path.lexists(os.path.join(d, ".git")):
+        if os.path.dirname(d) == d:
+            return None
+        d = os.path.dirname(d)
+    return d if d in turns else toplevel(d)
+
+
+def note_work(event, folders):
+    """PreToolUse of a tool that may change files: the turn is no longer idle, and each repo it works in gets its
+    baseline now, before the tool runs, so that Stop checks it too (the session may be opened in another folder)."""
     state = load_state(event)
-    turns = state.get("turns")
-    if turns is None or any(core._rel(core.full(folder), t) for t in turns):
-        return  # no prompt seen (Stop falls back to cwd's repo), or the repo is already known
-    top = toplevel(core.full(folder))
-    base = top and baseline(top)
-    if base:
-        turns[top] = base
-        save_state(event, state)
+    if "turns" not in state:
+        return  # no prompt seen: Stop falls back to cwd's repo
+    tops = {known_top(f, state["turns"]) for f in folders} - set(state["turns"]) - {None}
+    bases = {top: baseline(top) for top in tops}
+    if bases or not state.get("acted"):
+        with locked(event):  # tool hooks run in parallel
+            state = load_state(event)
+            state["acted"] = True
+            state["turns"] = dict(bases, **state.get("turns", {}))
+            save_state(event, state)
 
 
 def agent_changes(top, turn):
-    """(base commit, files the agent changed this turn). Without a baseline: HEAD and every uncommitted file."""
-    head = git(top, "rev-parse", "HEAD")
-    if not head:
-        return None, set()
+    """(base commit, files that changed since the turn began). Without a baseline: HEAD and every uncommitted file."""
     base = turn.get("head")
-    if not base or git(top, "cat-file", "-e", base + "^{commit}") is None:
-        return head.strip(), set(dirty(top, "HEAD"))
+    if not base or git(top, "cat-file", "-e", base) is None:
+        base = head_of(top)
+        return base, set(dirty(top, base))
     start, now = turn.get("dirty", {}), dirty(top, base)
     changed = {p for p, h in now.items() if start.get(p) != h}         # new or changed since the turn began
-    changed |= {p for p in start if p not in now}                       # the agent reverted the user's change
+    changed |= {p for p in start if p not in now}                       # a change from before the turn was reverted
     return base, changed
 
 
@@ -258,11 +259,17 @@ def stop_all(event, cwd):
     return why, " | ".join(msgs) or None, list(dict.fromkeys(errors))
 
 
+# Stop sees what changed, not who did it. The agent knows that from its own turn.
+NOT_YOURS = "Leave a change you did not make (the user's or another agent's) as it is, and tell the user."
+
+
 def stop(event, state, top, root, config):
     """Returns (block_reason, user_message). Either may be None."""
+    if not state.get("acted", True):
+        return None, None  # a question: whatever changed meanwhile is not this agent's
     base, changed = agent_changes(top, state.get("turns", {}).get(top, {}))
     if not changed:
-        return None, None  # the agent changed nothing this turn: a question, or only the user's own edits
+        return None, None  # nothing changed this turn, or only the user's edits from before it
     sig = hashlib.sha1(json.dumps([base] + sorted((p, file_hash(os.path.join(top, p))) for p in changed)).encode()).hexdigest()
     checks = state.setdefault("checks", {})
     check = checks.get(top, {})
@@ -290,13 +297,13 @@ def stop(event, state, top, root, config):
             msg = (msg or "[agent-harness]") + " | unverified: no independent review, the cross-review skill is not installed"
         elif review:
             rec = review.load_state(top)
-            fresh = (rec.get("sig") and git(top, "merge-base", "--is-ancestor", rec["base"], base) is not None
+            fresh = (rec.get("sig") and (rec["base"] == base or git(top, "merge-base", "--is-ancestor", rec["base"], base) is not None)
                      and rec["sig"] == review.signature(top, rec["base"]))  # the review covered the agent's commits too
             if not fresh and not check.get("asked") and rec.get("runs", {}).get(base, 0) < review.MAX_RUNS:
                 check["asked"] = True
                 save()
                 return ("Strict profile: these changes have no independent review yet. Run the cross-review skill's "
-                        "review.py on the whole change, with --base {}. If it cannot run, tell the user why.").format(base[:12]), None
+                        "review.py on the whole change, with --base {}. If it cannot run, tell the user why.").format(base), None
             msg = (msg or "[agent-harness]") + (
                 " | reviewed by {}: {}, {} finding(s)".format(rec["reviewer"], rec["status"], rec["findings"]) +
                 (", not shown to the reviewer: " + ", ".join(rec["not_sent"][:5]) if rec["not_sent"] else "") if fresh
@@ -328,7 +335,7 @@ def stop(event, state, top, root, config):
         check["warned"] = True
         save()
         return ("Completion check: " + "; ".join(soft[:10]) +
-                ". Finish the work instead. If it is truly intended, tell the user why in your reply."), None
+                ". Finish the work instead. If it is truly intended, tell the user why in your reply. " + NOT_YOURS), None
     note = (" (completion check warnings left in place: " + "; ".join(soft[:5]) + ")") if soft else ""
 
     def fail(what, detail):
@@ -343,9 +350,9 @@ def stop(event, state, top, root, config):
     # PreToolUse cannot see every write (patch, git apply, scripts), so protected paths are checked again here
     prot = [p for p in files if root and core.in_paths(rel(p), config.get("protected_paths", []))]
     if prot:
-        return fail("Protected path changed", "Restore {} (git diff shows the change): .harness.json protected_paths.".format(", ".join(prot[:5])))
+        return fail("Protected path changed", "{}: .harness.json protected_paths. Restore what you changed (git diff shows it). {}".format(", ".join(prot[:5]), NOT_YOURS))
     if hard:
-        return fail("Encoding damaged", "; ".join(hard[:5]))
+        return fail("Encoding damaged", "; ".join(hard[:5]) + " " + NOT_YOURS)
     cmd = config.get("verify") if profile != "lightweight" else None
     if not cmd:
         return finish("[agent-harness]" + note if note else None)  # no verify is a choice: the user builds
@@ -367,7 +374,7 @@ def stop(event, state, top, root, config):
         return finish(passed)
     tail = "\n".join(out.splitlines()[-40:])
     known = memory(config, "recall", top, event.get("session_id", "x"), AGENT, config.get("learning"), tail, 3.0)
-    return fail("Verify failed: `{}`".format(cmd), "Fix the cause, not the test. Last output:\n" + tail + ("\n" + known if known else ""))
+    return fail("Verify failed: `{}`".format(cmd), "Fix the cause, not the test. " + NOT_YOURS + " Last output:\n" + tail + ("\n" + known if known else ""))
 
 
 MEMORY_ERRORS = []
@@ -440,8 +447,10 @@ def main():
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))  # not the locale codec (CP949 on Korean Windows)
         cwd = event.get("cwd") or os.getcwd()
-        path, writes = target(event, cwd)
-        root, config, errors = core.find_config(path or cwd)  # a file or folder: find_config walks up from it
+        files, dirs = places(event, cwd)
+        found = {p: core.find_config(p) for p in files + dirs or [cwd]}  # a file or folder: find_config walks up from it
+        config = next(iter(found.values()))[1]
+        errors = list(dict.fromkeys(e for _, _, errs in found.values() for e in errs))
         msg, why, effect, context = None, None, "block", None
         if mode == "start":
             context = config.get("session_start", "").strip() or None
@@ -461,16 +470,11 @@ def main():
         elif mode == "stop":
             why, msg, errors = stop_all(event, cwd)
         elif mode == "pre":
-            effect, why = pre(event, root, config)
-            folders = [os.path.dirname(core.full(path))] if writes else []
-            if event.get("tool_name") == "apply_patch":
-                folders = [os.path.dirname(p) for p in core.patch_files(event["tool_input"].get("command", ""), cwd)]
-            if event.get("tool_name") == "Bash":  # python -c, patch, make: writes PreToolUse cannot see
-                folders += core.bash_dirs(event.get("tool_input", {}).get("command", ""), cwd)
-            for f in folders:
-                note_repo(event, f)
+            effect, why = pre(event, cwd, files, found)
+            if effect != "block" and event.get("tool_name") not in READ_ONLY:
+                note_work(event, [os.path.dirname(p) for p in files] + dirs)
         else:
-            why = post(event, root, config)
+            why = post(files, found)
     except Exception as e:  # a harness bug must not stop the agent, but must be seen
         print(json.dumps({"systemMessage": "[agent-harness] internal error in '{}' hook, guards skipped: {!r}".format(mode, e)}))
         return

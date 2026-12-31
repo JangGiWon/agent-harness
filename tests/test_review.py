@@ -221,6 +221,27 @@ class Review(unittest.TestCase):
         self.write("a.py", "x = 1\n")
         self.assertEqual(self.review()[1]["reason"], "nothing")
 
+    def test_change_while_the_diff_is_built(self):
+        """The recorded signature must be the content the reviewer was shown."""
+        real, calls = review.collect, []
+
+        def collect(top, base, paths):
+            out = real(top, base, paths)
+            calls.append(out)
+            if len(calls) <= changes:
+                self.write("a.py", "x = {}{}\n".format(changes, len(calls)))
+            return out
+        review.collect = collect
+        self.addCleanup(setattr, review, "collect", real)
+        base = review.resolve_base(self.d, "HEAD")
+        changes = 1
+        sig, (diff, _, _) = review.snapshot(self.d, base, [])
+        self.assertIn("+x = 11", diff)
+        self.assertEqual(sig, review.signature(self.d, base))
+        calls, changes = [], 99
+        with self.assertRaises(review.ReviewError):
+            review.snapshot(self.d, base, [])
+
     def test_repository_without_commits(self):
         shutil.rmtree(os.path.join(self.d, ".git"))
         subprocess.check_call(["git", "-C", self.d, "init", "-q"])

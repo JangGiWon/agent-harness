@@ -1,6 +1,7 @@
 """python3 -m unittest discover -s tests"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -245,6 +246,23 @@ class Write(unittest.TestCase):
         self.assertIsNotNone(core.check_encoding(b"a\n", "a�\n".encode("utf-8")))
         self.assertIsNone(core.check_encoding(None, "새 파일".encode("utf-8")))
 
+    def test_mixed_encoding(self):
+        old = "/* 한글 주석 */\nint a;\n".encode("euc-kr")
+        for new in (old + "/* 추가 */\n".encode("utf-8"), old.replace(b" */", " 추가 */".encode("utf-8"))):
+            self.assertIsNotNone(core.check_encoding(old, new))
+            self.assertIsNone(core.check_encoding(new, new + b"int b;\n"))  # mixed before the edit: not this edit's doing
+        for ch in range(0xAC00, 0xD7A4):  # no Korean syllable in EUC-KR is taken for UTF-8
+            try:
+                self.assertIsNone(core.check_encoding(old, old + chr(ch).encode("euc-kr") * 3 + b"\n"), chr(ch))
+            except UnicodeEncodeError:
+                pass
+        self.assertIsNone(core.check_encoding(b"\0\xff", b"\0\xff" + "가".encode("utf-8")))  # binary
+
+    def test_mv_takes_the_source_away(self):
+        for c in ("mv .harness.json x", "mv -t /tmp a .harness.json"):
+            self.assertIn("/r/.harness.json", core.bash_writes(c, "/r"))
+        self.assertEqual(core.bash_writes("cp a b", "/r"), ["/r/b"])
+
 
 RULES = {"rules": [
     {"name": "no-eir-makefile", "tools": "Edit|Write", "pattern": r"Makefile\.(eir|hss)$", "message": "other product"},
@@ -447,6 +465,33 @@ class ClaudeAdapter(unittest.TestCase):
                 r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": c}})
                 self.assertEqual(r.returncode, code, c)
 
+    def test_every_write_is_judged_by_its_own_project(self):
+        cfg = {"deny_commands": ["git push"], "protected_paths": ["lib/"], "keep_encoding": True,
+               "rules": [{"name": "gen", "tools": "Edit|Write", "pattern": r"gen\.c$", "message": "m"}]}
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as other:
+            with open(os.path.join(d, ".harness.json"), "w") as f:
+                json.dump(cfg, f)
+            for cwd, c in [(d, "echo x > {o}/x && echo y > lib/a.c"), (d, "echo x > {o}/x; git push"),
+                           (d, "echo x > {o}/x; sed -i s/a/b/ gen.c"), (other, "echo x > x; echo y > {d}/lib/a.c"),
+                           (other, "echo x > x; cd {d} && git push")]:
+                r = self.run_hook("pre", {"cwd": cwd, "tool_name": "Bash", "tool_input": {"command": c.format(o=other, d=d)}})
+                self.assertEqual(r.returncode, 2, c)
+            for c in ("echo x > {o}/lib/a.c", "echo x > {o}/x && make"):
+                r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": c.format(o=other)}})
+                self.assertEqual((r.returncode, r.stdout), (0, b""), c)
+
+    def test_block_wins_over_ask(self):
+        rules = [{"name": "commit", "pattern": r"\bgit commit\b", "message": "m", "effect": "ask"},
+                 {"name": "push", "pattern": r"\bgit push\b", "message": "m"}]
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, ".harness.json"), "w") as f:
+                json.dump({"rules": rules}, f)
+            for c, code in [("git commit -m x && git push", 2), ("git commit -m x && git --no-pager push", 2),
+                            ("echo {} > ~/.claude/settings.json && git push", 2), ("git commit -m x", 0)]:
+                r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": c}})
+                self.assertEqual(r.returncode, code, c)
+            self.assertIn(b'"ask"', r.stdout)
+
     def test_codex_apply_patch(self):
         """Codex edits files with apply_patch: the file guards and Edit/Write rules see every file in the patch."""
         cfg = dict(VEIR, rules=RULES["rules"])
@@ -507,20 +552,27 @@ class StopHook(unittest.TestCase):
         shutil.rmtree(self.d)
         sid = "t" + self.d.replace("/", "_")
         state = os.path.join(tempfile.gettempdir(), "agent-harness-{}.json".format(sid))
-        if os.path.exists(state):
-            os.remove(state)
+        for p in (state, state + ".lock"):
+            if os.path.exists(p):
+                os.remove(p)
 
     def write(self, name, text):
         with open(os.path.join(self.d, name), "w") as f:
             f.write(text)
 
-    def hook(self, mode, cwd=None, **env):
-        r = subprocess.run([sys.executable, HOOK, mode], env=dict(os.environ, **env), input=json.dumps({"cwd": cwd or self.d, "session_id": "t" + self.d.replace("/", "_")}).encode(),
+    def hook(self, mode, cwd=None, event=None, **env):
+        ev = dict(event or {}, cwd=cwd or self.d, session_id="t" + self.d.replace("/", "_"))
+        r = subprocess.run([sys.executable, HOOK, mode], env=dict(os.environ, **env), input=json.dumps(ev).encode(),
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return r.returncode, r.stdout.decode() + r.stderr.decode()
 
     def stop(self):
         return self.hook("stop")
+
+    def turn(self, cwd=None, command="make"):
+        """A turn in which the agent ran a command. The test then makes the change that command made."""
+        self.hook("prompt", cwd)
+        self.assertEqual(self.hook("pre", cwd, {"tool_name": "Bash", "tool_input": {"command": command}})[0], 0)
 
     def test_codex_plugin_checkout_keeps_trusted_index(self):
         # Same contents, different stat data: git diff would refresh the cached plugin's index.
@@ -536,7 +588,7 @@ class StopHook(unittest.TestCase):
     def test_verify_paths_skips_unrelated_edits(self):
         os.makedirs(os.path.join(self.d, "src"))
         self.write(".harness.json", json.dumps({"verify": "false", "verify_paths": ["src/"]}))
-        self.hook("prompt")
+        self.turn()
         self.write("README.md", "docs\n")
         self.assertEqual(self.stop(), (0, ""))
         self.write("src/b.py", "y = 2\n")
@@ -548,7 +600,7 @@ class StopHook(unittest.TestCase):
         self.write(".harness.json", json.dumps({"verify": "true"}))
         subprocess.run(self.git + ["add", ".harness.json"], check=True)
         subprocess.run(self.git + ["commit", "-qm", "cfg"], check=True)
-        self.hook("prompt")
+        self.turn()
         self.write("a.py", "def f():\n    raise NotImplementedError\n")
         subprocess.run(self.git + ["commit", "-qam", "agent commits"], check=True)  # tree is clean again
         code, out = self.stop()
@@ -558,7 +610,7 @@ class StopHook(unittest.TestCase):
     def test_users_own_skip_is_not_blamed_on_agent(self):
         self.write(".harness.json", json.dumps({"verify": "true"}))
         self.write("t_test.py", "@unittest.skip('user wip')\n")   # the user's work in progress
-        self.hook("prompt")
+        self.turn()
         self.write("b.py", "y = 1\n")                             # the agent's change
         code, out = self.stop()
         self.assertEqual(code, 0, out)
@@ -570,7 +622,7 @@ class StopHook(unittest.TestCase):
             f.write("/* 한글 */\n".encode("euc-kr"))
         subprocess.run(self.git + ["add", "."], check=True)
         subprocess.run(self.git + ["commit", "-qm", "k"], check=True)
-        self.hook("prompt")
+        self.turn()
         with open(os.path.join(self.d, "k.c"), "wb") as f:      # e.g. a python script rewrote it as UTF-8
             f.write("/* 한글 */\nint x;\n".encode("utf-8"))
         code, out = self.stop()
@@ -583,7 +635,7 @@ class StopHook(unittest.TestCase):
         self.write("vendor/v.c", "int v;\n")
         subprocess.run(self.git + ["add", "."], check=True)
         subprocess.run(self.git + ["commit", "-qm", "v"], check=True)
-        self.hook("prompt")
+        self.turn()
         self.write("vendor/v.c", "int v = 1;\n")   # e.g. patch or git apply, which PreToolUse cannot see
         code, out = self.stop()
         self.assertEqual(code, 2, out)
@@ -591,7 +643,7 @@ class StopHook(unittest.TestCase):
 
     def test_korean_file_name(self):
         self.write(".harness.json", json.dumps({"verify": "true"}))
-        self.hook("prompt")
+        self.turn()
         self.write("한글_test.py", "@unittest.skip('x')\n")   # git would print this name quoted without quotepath=off
         code, out = self.stop()
         self.assertEqual(code, 2, out)
@@ -602,7 +654,7 @@ class StopHook(unittest.TestCase):
         self.write("a.py", "x = 2  # the user's own edit\n")
         self.hook("prompt")                         # turn starts with the user's changes in the tree
         self.assertEqual(self.stop(), (0, ""))      # agent only answered: nothing runs
-        self.hook("prompt")
+        self.turn()
         self.write("b.py", "y = 1\n")              # this turn the agent changes something
         self.assertEqual(self.stop()[0], 2)         # verify runs (and fails)
 
@@ -653,7 +705,7 @@ class StopHook(unittest.TestCase):
         link = self.d + "_link"
         os.symlink(self.d, link)
         self.addCleanup(os.remove, link)
-        self.hook("prompt", link)
+        self.turn(link)
         self.write("a.py", "x = 2\n")
         code, out = self.hook("stop", link)
         self.assertEqual(code, 2, out)
@@ -669,7 +721,7 @@ class StopHook(unittest.TestCase):
 
     def test_lightweight_skips_verify_but_not_guards(self):
         self.write(".harness.json", json.dumps({"verify": "false", "profile": "lightweight", "protected_paths": ["a.py"]}))
-        self.hook("prompt")
+        self.turn()
         self.write("b.py", "y = 1\n")
         self.assertEqual(self.stop(), (0, ""))
         self.assertEqual(self.hook("stop", AGENT_HARNESS_PROFILE="standard")[0], 0)  # this content was already settled
@@ -702,7 +754,7 @@ class StopHook(unittest.TestCase):
 
     def test_strict_review_must_cover_the_agents_commits(self):
         self.write(".harness.json", json.dumps({"profile": "strict", "verify": "true", "verify_paths": ["src/"]}))
-        self.hook("prompt")
+        self.turn()
         self.write("db.sql", "drop index i;\n")
         subprocess.run(self.git + ["add", "db.sql"], check=True)
         subprocess.run(self.git + ["commit", "-qm", "agent"], check=True)
@@ -724,7 +776,7 @@ class StopHook(unittest.TestCase):
         os.symlink("a", os.path.join(self.d, "vendor/l"))
         subprocess.run(self.git + ["add", "."], check=True)
         subprocess.run(self.git + ["commit", "-qm", "v"], check=True)
-        self.hook("prompt")
+        self.turn()
         os.remove(os.path.join(self.d, "vendor/l"))
         os.symlink("/etc/hostname", os.path.join(self.d, "vendor/l"))
         self.assertIn("Protected path changed", self.stop()[1])
@@ -788,6 +840,77 @@ class StopHook(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("verified", out)
         self.assertEqual(self.stop(), (0, ""))  # unchanged since last check
+
+    def test_idle_turn_is_not_blamed_for_another_agents_change(self):
+        self.write(".harness.json", json.dumps({"verify": "false", "protected_paths": ["a.py"]}))
+        self.hook("prompt")
+        self.hook("pre", event={"tool_name": "Read", "tool_input": {"file_path": self.d + "/a.py"}})
+        self.write("a.py", "x = 2  # another agent in the same folder\n")
+        self.assertEqual(self.stop(), (0, ""))
+        self.turn()
+        self.write("a.py", "x = 3\n")
+        code, out = self.stop()
+        self.assertEqual(code, 2, out)
+        self.assertIn("did not make", out)  # never a plain order to restore: it may be someone else's work
+
+    def test_repository_without_commits(self):
+        shutil.rmtree(os.path.join(self.d, ".git"))
+        subprocess.check_call(self.git + ["init", "-q"])
+        self.write(".harness.json", json.dumps({"verify": "false"}))
+        self.turn()
+        self.assertEqual(self.stop(), (0, ""))   # the files were there before the turn
+        self.write("b.py", "y = 1\n")
+        self.assertIn("Verify failed", self.stop()[1])
+        self.turn()
+        self.write("c.py", "z = 1\n")
+        subprocess.check_call(self.git + ["add", "."])
+        subprocess.check_call(self.git + ["commit", "-qm", "first"])  # the agent's own first commit
+        self.assertIn("Verify failed", self.stop()[1])
+
+    def test_strict_review_without_commits(self):
+        shutil.rmtree(os.path.join(self.d, ".git"))
+        subprocess.check_call(self.git + ["init", "-q"])
+        self.write(".harness.json", json.dumps({"profile": "strict"}))
+        self.turn()
+        self.write("b.py", "y = 1\n")
+        base = re.search(r"--base (\w+)", self.stop()[1]).group(1)
+        self.assertEqual(review.resolve_base(self.d, base), review.resolve_base(self.d, "HEAD"))
+        review.save_state(self.d, {"base": base, "runs": {base: 1}, "not_sent": [], "started": time.time(),
+                                   "sig": review.signature(self.d, base), "reviewer": "codex", "status": "approved", "findings": 0})
+        self.write("b.py", "y = 1\n")
+        self.assertIn("reviewed by codex", self.stop()[1])
+
+    def test_worktree_inside_the_repo_is_checked(self):
+        self.write(".harness.json", json.dumps({"protected_paths": ["a.py"]}))
+        subprocess.check_call(self.git + ["add", "."])
+        subprocess.check_call(self.git + ["commit", "-qm", "cfg"])
+        subprocess.check_call(self.git + ["worktree", "add", "-q", "wt"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.turn(command="cd wt && ./gen.sh")
+        self.write("wt/a.py", "x = 2\n")
+        code, out = self.stop()
+        self.assertEqual(code, 2, out)
+        self.assertIn("Protected path changed", out)
+
+    def test_parallel_first_writes_keep_every_baseline(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        repos = [os.path.join(home, "r%d" % i) for i in range(6)]
+        for r in repos:
+            shutil.copytree(self.d, r)
+        self.hook("prompt", home)
+        sid = "t" + self.d.replace("/", "_")
+        ps = []
+        for r in repos:
+            p = subprocess.Popen([sys.executable, HOOK, "pre"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+            ps.append((p, json.dumps({"cwd": home, "session_id": sid, "tool_name": "Edit",
+                                      "tool_input": {"file_path": r + "/b.py"}}).encode()))
+        for p, ev in ps:
+            p.stdin.write(ev)
+            p.stdin.close()
+        for p, _ in ps:
+            self.assertEqual(p.wait(), 0)
+        with open(os.path.join(tempfile.gettempdir(), "agent-harness-{}.json".format(sid))) as f:
+            self.assertEqual({os.path.basename(t) for t in json.load(f)["turns"]}, {"r%d" % i for i in range(6)})
 
     def test_no_verify_is_silent(self):
         self.write("b.py", "y = 2\n")

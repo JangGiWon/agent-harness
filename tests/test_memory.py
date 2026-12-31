@@ -80,6 +80,8 @@ class Case(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         out = (r.stdout + r.stderr).decode("utf-8")
         self.assertEqual(r.returncode, code, out)
+        if mode == "prompt":  # the agent runs a command: an idle turn is not checked at Stop
+            self.hook("pre", agent, session, repo, tool_name="Bash", tool_input={"command": "make"})
         return out
 
     def ask(self, text, **kw):
@@ -186,7 +188,7 @@ class Sharing(Case):
         self.assertIn("forged_source", self.cli("list"))
         self.assertIn("db_open", self.cli("list"))
         self.assertIn("another problem", self.cli("list"))
-        self.assertEqual(os.listdir(self.temp), ["agent-harness-c1.json"])
+        self.assertEqual([n for n in os.listdir(self.temp) if "queue" in n], [])
 
     def test_agent_started_from_the_other_one_uses_its_own_session(self):
         both = dict(CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="claude1", CODEX_THREAD_ID="codex1")
