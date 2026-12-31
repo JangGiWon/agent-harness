@@ -1,7 +1,7 @@
 """Agent-agnostic guard decisions. Each check returns None (allow) or a reason string (deny).
 
 hook.py turns the hook input of Claude Code and Codex into these calls.
-Python 3.6 compatible: some machines only have it.
+Python 3.6 compatible: some machines only have it. Windows needs 3.8 (see run.sh).
 """
 import fnmatch
 import json
