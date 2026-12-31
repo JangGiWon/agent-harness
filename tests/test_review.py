@@ -13,6 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "guard"), os.path.join(HERE, "..", "skills", "cross-review", "scripts")]
 import core  # noqa: E402
 import review  # noqa: E402
+from util import rmtree  # noqa: E402
 
 SCRIPT = review.__file__
 FINDING = {"severity": "high", "file": "a.py", "line": 1, "problem": "p", "evidence": "e", "suggestion": "s",
@@ -43,8 +44,8 @@ sys.exit(plan.get("code", 0))
 class Review(unittest.TestCase):
     def setUp(self):
         self.d, self.bin = tempfile.mkdtemp(), tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.d)
-        self.addCleanup(shutil.rmtree, self.bin)
+        self.addCleanup(rmtree, self.d)
+        self.addCleanup(rmtree, self.bin)
         git = ["git", "-C", self.d, "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.check_call(git + ["init", "-q"])
         self.write("a.py", "x = 1\n")
@@ -248,7 +249,7 @@ class Review(unittest.TestCase):
             review.snapshot(self.d, base, [])
 
     def test_repository_without_commits(self):
-        shutil.rmtree(os.path.join(self.d, ".git"))
+        rmtree(os.path.join(self.d, ".git"))
         subprocess.check_call(["git", "-C", self.d, "init", "-q"])
         self.plan(answer=APPROVED)
         self.assertEqual(self.review()[0], 0)

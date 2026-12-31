@@ -10,7 +10,7 @@ description: >
 If `AGENT_HARNESS_REVIEW` is set you are the reviewer: review the change yourself and call no other agent.
 
 1. Run the project's build and tests first. A review of broken code wastes the reviewer.
-2. Get the review, from inside the repository. `scripts/review.py` is next to this file; it needs Python 3.6+, git
+2. Get the review, from inside the repository. `scripts/review.py` is next to this file; it needs Python 3.6+ (3.8+ on Windows), git
    and the other agent's CLI, signed in.
 
    ```

@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "guard"))
 sys.path.insert(0, os.path.join(HERE, "..", "skills", "cross-review", "scripts"))
 import core  # noqa: E402
 import review  # noqa: E402
+from util import rmtree  # noqa: E402
 
 for var in ("PLUGIN_ROOT", "AGENT_HARNESS_PROFILE", "AGENT_HARNESS_REVIEW"):  # the tests may run inside an agent
     os.environ.pop(var, None)
@@ -46,6 +47,17 @@ class PluginHooks(unittest.TestCase):
                                     ("PreToolUse", "pre"), ("PostToolUse", "post"), ("Stop", "stop")):
                     cmd = hooks[event][0]["hooks"][0]["command"]
                     self.assertEqual(subprocess.check_output(["sh", "-c", cmd], env=env).strip(), mode.encode())
+
+    def test_launcher_checks_the_version_of_python3_on_windows(self):
+        sh = shutil.which("sh")
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "python3"), "w", newline="\n") as f:  # too old: the version check fails
+                f.write('#!/bin/sh\n[ "$1" = -c ] && exit 1\necho started\n')
+            os.chmod(os.path.join(d, "python3"), 0o755)
+            for system, out in (("Windows_NT", b"guards are OFF"), ("", b"started")):
+                r = subprocess.run([sh, os.path.join(HERE, "..", "guard", "run.sh"), "pre"], stdout=subprocess.PIPE,
+                                   env=dict(os.environ, PATH=d, OS=system))
+                self.assertIn(out, r.stdout, system)
 
 
 class Command(unittest.TestCase):
@@ -170,7 +182,7 @@ class Holes(unittest.TestCase):
             os.symlink(os.path.join(d, "ntlip7/devlib"), os.path.join(d, "link"))
             self.assertIsNotNone(core.check_write(os.path.join(d, "link/a.h"), d, self.CFG))
         finally:
-            shutil.rmtree(d)
+            rmtree(d)
 
     def test_agent_config_asks(self):
         home = os.path.expanduser("~")
@@ -481,7 +493,7 @@ class ClaudeAdapter(unittest.TestCase):
             for cwd, c in [(d, "echo x > {o}/x && echo y > lib/a.c"), (d, "echo x > {o}/x; git push"),
                            (d, "echo x > {o}/x; sed -i s/a/b/ gen.c"), (other, "echo x > x; echo y > {d}/lib/a.c"),
                            (other, "echo x > x; cd {d} && git push")]:
-                r = self.run_hook("pre", {"cwd": cwd, "tool_name": "Bash", "tool_input": {"command": c.format(o=other, d=d)}})
+                r = self.run_hook("pre", {"cwd": cwd, "tool_name": "Bash", "tool_input": {"command": c.format(o=core.slash(other), d=core.slash(d))}})
                 self.assertEqual(r.returncode, 2, c)
             for c in ("echo x > {o}/lib/a.c", "echo x > {o}/x && make"):
                 r = self.run_hook("pre", {"cwd": d, "tool_name": "Bash", "tool_input": {"command": c.format(o=other)}})
@@ -556,7 +568,7 @@ class StopHook(unittest.TestCase):
         subprocess.run(self.git + ["commit", "-qm", "x"], check=True)
 
     def tearDown(self):
-        shutil.rmtree(self.d)
+        rmtree(self.d)
         sid = "t" + os.path.basename(self.d)
         state = os.path.join(tempfile.gettempdir(), "agent-harness-{}.json".format(sid))
         for p in (state, state + ".lock"):
@@ -669,7 +681,7 @@ class StopHook(unittest.TestCase):
         """Claude opened in home, editing a repo below it: that repo's .harness.json still applies."""
         self.write(".harness.json", json.dumps({"verify": "false", "protected_paths": ["lib/"]}))
         home = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(rmtree, home)
         ev = {"cwd": home, "session_id": "t" + os.path.basename(self.d)}
 
         def hook(mode, **kw):
@@ -695,12 +707,12 @@ class StopHook(unittest.TestCase):
         subprocess.run(self.git + ["add", "."], check=True)
         subprocess.run(self.git + ["commit", "-qm", "v"], check=True)
         home = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(rmtree, home)
         ev = {"cwd": home, "session_id": "t" + os.path.basename(self.d)}
         run = lambda mode, **kw: subprocess.run([sys.executable, HOOK, mode], input=json.dumps(dict(ev, **kw)).encode(),
                                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         run("prompt")
-        cmd = "cd {} && python3 -c \"open('vendor/v.c','a').write('int w;')\"".format(self.d)
+        cmd = "cd {} && python3 -c \"open('vendor/v.c','a').write('int w;')\"".format(core.slash(self.d))
         self.assertEqual(run("pre", tool_name="Bash", tool_input={"command": cmd}).returncode, 0)
         self.write("vendor/v.c", "int v;\nint w;\n")   # what the script did
         r = run("stop")
@@ -736,7 +748,7 @@ class StopHook(unittest.TestCase):
         self.assertEqual(self.stop()[0], 2)
 
     def test_strict_asks_for_a_review_once(self):
-        self.write(".harness.json", json.dumps({"verify": "echo x >> {}.log".format(self.d), "profile": "strict"}))
+        self.write(".harness.json", json.dumps({"verify": "echo x >> {}.log".format(core.slash(self.d)), "profile": "strict"}))
         self.addCleanup(lambda: os.remove(self.d + ".log"))
         self.write("b.py", "y = 1\n")
         code, out = self.stop()
@@ -788,6 +800,7 @@ class StopHook(unittest.TestCase):
         os.symlink("/etc/hostname", os.path.join(self.d, "vendor/l"))
         self.assertIn("Protected path changed", self.stop()[1])
 
+    @unittest.skipIf(os.name == "nt", "no SIGTERM to catch there: terminate() ends the hook at once")
     def test_interrupt_stops_verify(self):
         self.write(".harness.json", json.dumps({"verify": "touch started; sleep 1; touch survived"}))
         p = subprocess.Popen([sys.executable, HOOK, "stop"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -804,7 +817,7 @@ class StopHook(unittest.TestCase):
 
     def test_guards_work_without_the_review_skill(self):
         plugin = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, plugin)
+        self.addCleanup(rmtree, plugin)
         shutil.copytree(os.path.join(HERE, "..", "guard"), os.path.join(plugin, "guard"))
         self.write(".harness.json", json.dumps({"profile": "strict", "verify": "true"}))
         self.write("b.py", "y = 1\n")
@@ -861,7 +874,7 @@ class StopHook(unittest.TestCase):
         self.assertIn("did not make", out)  # never a plain order to restore: it may be someone else's work
 
     def test_repository_without_commits(self):
-        shutil.rmtree(os.path.join(self.d, ".git"))
+        rmtree(os.path.join(self.d, ".git"))
         subprocess.check_call(self.git + ["init", "-q"])
         self.write(".harness.json", json.dumps({"verify": "false"}))
         self.turn()
@@ -875,7 +888,7 @@ class StopHook(unittest.TestCase):
         self.assertIn("Verify failed", self.stop()[1])
 
     def test_strict_review_without_commits(self):
-        shutil.rmtree(os.path.join(self.d, ".git"))
+        rmtree(os.path.join(self.d, ".git"))
         subprocess.check_call(self.git + ["init", "-q"])
         self.write(".harness.json", json.dumps({"profile": "strict"}))
         self.turn()
@@ -900,7 +913,7 @@ class StopHook(unittest.TestCase):
 
     def test_parallel_first_writes_keep_every_baseline(self):
         home = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, home)
+        self.addCleanup(rmtree, home)
         repos = [os.path.join(home, "r%d" % i) for i in range(6)]
         for r in repos:
             shutil.copytree(self.d, r)

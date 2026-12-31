@@ -30,7 +30,7 @@ The ideal harness is not the one with the most features. It is the one that step
 
 ## Quick start
 
-You need Python 3.6+, `git` and `sh`.
+You need Python 3.6+ (3.8+ on Windows), `git` and `sh`.
 
 **Claude Code**
 
@@ -211,7 +211,7 @@ This prevents mistakes. It is not a security boundary, and it does not stop an a
 | You see | Do |
 |---|---|
 | Nothing is blocked in Codex | Run `/hooks` and trust the agent-harness hooks |
-| `no Python 3.6+ found: guards are OFF` | Install Python; on Windows, not the Microsoft Store stub |
+| `no Python 3.6+ (Windows: 3.8+) found: guards are OFF` | Install Python; on Windows, not the Microsoft Store stub |
 | `config problem, fix it` | Run `python3 guard/core.py <project folder>`. The valid parts still apply |
 | `unverified: ... still failing` | `verify` failed 3 times. Run it yourself to see the cause |
 | `unverified: no independent review` | Strict profile, and the final content was not reviewed. Ask for a cross review |
@@ -226,7 +226,7 @@ This prevents mistakes. It is not a security boundary, and it does not stop an a
 git archive --format=zip --prefix=cross-review/ -o cross-review.zip HEAD:skills/cross-review
 ```
 
-A marketplace that distributes only skills, such as Agensi (checked December 2026), cannot install hooks. The guards, `verify` and profiles need the plugin installation above, and a listing must say so. It must also list Python 3.6+, git and a signed-in Codex or Claude Code CLI as requirements.
+A marketplace that distributes only skills, such as Agensi (checked December 2026), cannot install hooks. The guards, `verify` and profiles need the plugin installation above, and a listing must say so. It must also list Python 3.6+ (3.8+ on Windows), git and a signed-in Codex or Claude Code CLI as requirements.
 
 ## Development
 

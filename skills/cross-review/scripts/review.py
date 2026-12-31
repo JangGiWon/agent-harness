@@ -4,7 +4,7 @@
 python3 review.py --reviewer codex|claude [--requirements TEXT] [--checks TEXT] [--base REV] [--timeout S] [path ...]
 
 Prints one JSON object. Exit code: 0 approved, 1 changes requested, 2 no review (reason and next say why).
-Standalone on purpose (Python 3.6+, git): the skill is also distributed without the rest of agent-harness.
+Standalone on purpose (Python 3.6+, on Windows 3.8+, git): the skill is also distributed without the rest of agent-harness.
 """
 import argparse
 import fnmatch

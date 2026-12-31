@@ -30,7 +30,7 @@
 
 ## 빠른 시작
 
-Python 3.6 이상, `git`, `sh`가 필요하다.
+Python 3.6 이상(Windows는 3.8 이상), `git`, `sh`가 필요하다.
 
 **Claude Code**
 
@@ -211,7 +211,7 @@ python3 skills/harness-memory/scripts/memory.py pin 12    # 그 밖에: unpin, a
 | 증상 | 할 일 |
 |---|---|
 | Codex에서 아무것도 안 막힌다 | `/hooks`에서 agent-harness 훅을 신뢰한다 |
-| `no Python 3.6+ found: guards are OFF` | Python을 설치한다. Windows의 Microsoft Store 연결용 가짜는 안 된다 |
+| `no Python 3.6+ (Windows: 3.8+) found: guards are OFF` | Python을 설치한다. Windows의 Microsoft Store 연결용 가짜는 안 된다 |
 | `config problem, fix it` | `python3 guard/core.py <프로젝트 폴더>`로 확인한다. 맞는 부분은 계속 적용된다 |
 | `unverified: ... still failing` | `verify`가 3번 실패했다. 직접 돌려 원인을 본다 |
 | `unverified: no independent review` | strict인데 최종 내용이 리뷰받지 않았다. 교차 리뷰를 시킨다 |
@@ -226,7 +226,7 @@ python3 skills/harness-memory/scripts/memory.py pin 12    # 그 밖에: unpin, a
 git archive --format=zip --prefix=cross-review/ -o cross-review.zip HEAD:skills/cross-review
 ```
 
-Agensi처럼 스킬만 배포하는 곳(2026년 12월 확인)은 훅을 설치할 수 없다. 가드, `verify`, 프로파일은 위의 플러그인 설치가 필요하고, 상품 설명에도 그렇게 적어야 한다. Python 3.6 이상, git, 로그인된 Codex 또는 Claude Code CLI도 요구사항으로 적는다.
+Agensi처럼 스킬만 배포하는 곳(2026년 12월 확인)은 훅을 설치할 수 없다. 가드, `verify`, 프로파일은 위의 플러그인 설치가 필요하고, 상품 설명에도 그렇게 적어야 한다. Python 3.6 이상(Windows는 3.8 이상), git, 로그인된 Codex 또는 Claude Code CLI도 요구사항으로 적는다.
 
 ## 개발
 
